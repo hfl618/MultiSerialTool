@@ -37,6 +37,9 @@
                 <dx:SimpleButton x:Name="BtnParse" Margin="4,0" ToolTip="{loc:Translate 粘贴并解析}"
                                  Glyph="{dx:SvgImageSource Uri='/Assets/Icons/refresh.svg'}"
                                  GlyphWidth="18" GlyphHeight="18" Click="BtnParse_Click"/>
+                <dx:SimpleButton x:Name="BtnAutoDetect" Margin="4,0" ToolTip="{loc:Translate 自动识别}"
+                                 Glyph="{dx:SvgImageSource Uri='/Assets/Icons/find.svg'}"
+                                 GlyphWidth="18" GlyphHeight="18" Click="BtnAutoDetect_Click"/>
                 <dx:SimpleButton x:Name="BtnClear" Margin="4,0" ToolTip="{loc:Translate 清空}"
                                  Glyph="{dx:SvgImageSource Uri='/Assets/Icons/clear.svg'}"
                                  GlyphWidth="18" GlyphHeight="18" Click="BtnClear_Click"/>

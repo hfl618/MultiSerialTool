@@ -33,6 +33,12 @@ namespace MultiSerialTool.Views
         internal static readonly Regex PlaceholderRegex =
             new Regex(@"\{([^{}]*)\}", RegexOptions.Compiled);
 
+        // 自动识别：日志行里的 “字段 = 数值” / “字段: 数值” 对（字段名限字母与空格，
+        // 与 BuildFieldRegex 的字段名口径一致，不会把时间戳里的数字吞进字段名）
+        internal static readonly Regex AutoPairRegex =
+            new Regex(@"(?<name>[A-Za-z][A-Za-z ]*?)\s*[:=]\s*-?\d+(?:\.\d+)?",
+                RegexOptions.Compiled);
+
         private static readonly System.Windows.Media.Color[] SeriesPalette =
         {
             System.Windows.Media.Color.FromRgb(0xE5, 0x39, 0x35), System.Windows.Media.Color.FromRgb(0x1E, 0x88, 0xE5),
@@ -104,6 +110,47 @@ namespace MultiSerialTool.Views
                 MergeRules();
             else
                 RebuildRules();
+        }
+
+        // 自动识别：从日志提炼“字段 = 数值”规则写回粘贴框，再按当前追加/重建模式解析
+        private void BtnAutoDetect_Click(object sender, RoutedEventArgs e)
+        {
+            string ruleText = BuildAutoRuleText(CollectSampleLines());
+            if (ruleText.Length == 0)
+            {
+                DXMessageBox.Show(
+                    "未识别出“字段 = 数值”或“字段: 数值”形式的数据。\n" +
+                    "请先在粘贴框里贴上几行接收日志，或先连接设备接收数据再试。",
+                    "自动识别", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            PasteBox.Text = ruleText;
+            if (ChkAppend.IsChecked == true)
+                MergeRules();
+            else
+                RebuildRules();
+        }
+
+        // 取样行：优先用粘贴框里的日志行（规则行含占位符或分段标记，跳过）；
+        // 粘贴框里只有规则时，改用图表数据源已收到的最近 300 个归组
+        private List<string> CollectSampleLines()
+        {
+            var lines = new List<string>();
+            foreach (var raw in PasteBox.Text.Replace("\r\n", "\n").Split('\n'))
+            {
+                if (raw.Contains('{') || SegmentRegex.IsMatch(raw))
+                    continue;
+                lines.Add(raw);
+            }
+
+            if (lines.Count == 0 && _vm?.ChartLogGroups is { } groups)
+            {
+                foreach (var group in groups.Skip(Math.Max(0, groups.Count - 300)))
+                    lines.AddRange(group.CombinedText.Split('\n'));
+            }
+
+            return lines;
         }
 
         // 重建模式：清空现有图表与数据，按当前粘贴框规则从零建立
@@ -392,6 +439,67 @@ namespace MultiSerialTool.Views
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 自动识别：从日志行提炼“字段 = 数值”规则文本。
+        /// 同一组字段名序列归为一个页签，按出现次数多的排在前面，最多生成 8 个页签；
+        /// 页签名取首个字段名。识别不出返回空串。
+        /// </summary>
+        internal static string BuildAutoRuleText(IEnumerable<string> lines)
+        {
+            var shapes = new List<(string Signature, List<string> Names, int Count)>();
+
+            foreach (var line in lines)
+            {
+                var names = ExtractFieldNames(line);
+                if (names.Count == 0)
+                    continue;
+
+                string signature = string.Join("\u0001", names.Select(NormalizeKey));
+                int hit = shapes.FindIndex(s => s.Signature == signature);
+                if (hit >= 0)
+                {
+                    var shape = shapes[hit];
+                    shapes[hit] = (signature, shape.Names, shape.Count + 1);
+                }
+                else
+                {
+                    shapes.Add((signature, names, 1));
+                }
+            }
+
+            if (shapes.Count == 0)
+                return string.Empty;
+
+            var sb = new StringBuilder();
+            int index = 1;
+            foreach (var shape in shapes.OrderByDescending(s => s.Count).Take(8))
+            {
+                sb.Append("-----chart").Append(index)
+                    .Append(" n=\"").Append(shape.Names[0]).Append("\"\n");
+                sb.Append(string.Join(", ",
+                    shape.Names.Select(n => $"{n} = {{%.2f}}"))).Append('\n');
+                index++;
+            }
+
+            return sb.ToString().TrimEnd('\n');
+        }
+
+        // 取一行里的全部字段名（去重，保持出现顺序）
+        private static List<string> ExtractFieldNames(string line)
+        {
+            var names = new List<string>();
+            foreach (Match m in AutoPairRegex.Matches(line))
+            {
+                string display = Regex.Replace(
+                    m.Groups["name"].Value.Trim(), @"\s+", " ");
+                string key = NormalizeKey(display);
+                if (key.Length == 0 || names.Any(n => NormalizeKey(n) == key))
+                    continue;
+                names.Add(display);
+            }
+            return names;
         }
 
         // 从占位符前的文本提取字段名：取最后一个 / 或换行之后片段，去掉冒号与非字母字符

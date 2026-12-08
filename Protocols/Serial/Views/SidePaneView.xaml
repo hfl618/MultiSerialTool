@@ -55,6 +55,23 @@
                                        FontWeight="SemiBold" Foreground="#5A6B82"
                                        VerticalAlignment="Center"/>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <!-- 轮发：选中多条命令后按间隔依次发送，运行中换暂停图标 -->
+                                <dx:SimpleButton Width="22" Height="22" Margin="2,0"
+                                                 Command="{Binding ToggleRotationCommand}"
+                                                 ToolTip="{loc:Translate 轮发所选命令：按间隔依次发送选中的命令，再次点击停止}">
+                                    <dx:SimpleButton.Style>
+                                        <Style TargetType="dx:SimpleButton">
+                                            <Setter Property="Glyph"
+                                                    Value="{dx:SvgImageSource Uri='/Assets/Icons/send.svg'}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsRotating}" Value="True">
+                                                    <Setter Property="Glyph"
+                                                            Value="{dx:SvgImageSource Uri='/Assets/Icons/pause-one.svg'}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </dx:SimpleButton.Style>
+                                </dx:SimpleButton>
                                 <dx:SimpleButton Width="22" Height="22" Margin="2,0"
                                                  Glyph="{dx:SvgImageSource Uri='/Assets/Icons/add-one.svg'}"
                                                  ToolTip="{loc:Translate 新增}"
@@ -91,6 +108,8 @@
                                                 <ContextMenu>
                                                     <MenuItem Header="{loc:Translate 编辑}"
                                                               Command="{Binding PlacementTarget.Tag.EditSelectedCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                                    <MenuItem Header="{loc:Translate 轮发所选}"
+                                                              Command="{Binding PlacementTarget.Tag.ToggleRotationCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
                                                     <Separator/>
                                                     <MenuItem Header="{loc:Translate 上移}"
                                                               Command="{Binding PlacementTarget.Tag.MoveSelectedUpCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
@@ -143,6 +162,12 @@
                                                     <TextBlock Text="{Binding Name}"
                                                                VerticalAlignment="Center"
                                                                TextTrimming="CharacterEllipsis"/>
+                                                    <!-- 定时发送运行中：再次点击即停止 -->
+                                                    <TextBlock Text="{loc:Translate 定时}"
+                                                               FontSize="10" Foreground="#C62828"
+                                                               Margin="6,0,0,0"
+                                                               VerticalAlignment="Center"
+                                                               Visibility="{Binding IsRepeating, Converter={StaticResource BoolToVis}}"/>
                                                 </StackPanel>
                                             </dx:SimpleButton>
 

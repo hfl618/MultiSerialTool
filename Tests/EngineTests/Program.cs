@@ -321,5 +321,30 @@ Check("HEX 帧判别",
     && !RuleMigration.LooksLikeHex("01 03 0"),
     "hex/mask/ascii/奇数长度");
 
+// 18. 命令帧组装：换行后缀、多行拆分、HEX 占位符
+Check("ASCII 追加 CR",
+    CommandFrame.Build(new CommandRule { Format = "ascii", TxFrame = "AT", Append = "cr" }) == "AT\r");
+Check("ASCII 追加 CRLF",
+    CommandFrame.Build(new CommandRule { Format = "ascii", TxFrame = "AT", Append = "crlf" }) == "AT\r\n");
+Check("ASCII 不追加",
+    CommandFrame.Build(new CommandRule { Format = "ascii", TxFrame = "AT", Append = "none" }) == "AT");
+const string multiFrame = "AT+1\r\nAT+2";
+Check("多行按 LF 逐行追加",
+    CommandFrame.Build(new CommandRule
+    {
+        Format = "ascii", TxFrame = multiFrame, Append = "lf", MultiLine = true
+    }) == "AT+1\nAT+2\n");
+Check("多行未选换行符按 CRLF 分行",
+    CommandFrame.Build(new CommandRule
+    {
+        Format = "ascii", TxFrame = "A\nB", Append = "none", MultiLine = true
+    }) == "A\r\nB\r\n");
+Check("HEX 替换 CRC 占位符",
+    CommandFrame.Build(new CommandRule
+    {
+        Format = "hex", TxFrame = "01 03 00 00 00 01 [CRC16]"
+    }) == "01 03 00 00 00 01 84 0A");
+Check("定时间隔最小 1 秒", new CommandRule { IntervalSec = 0 }.IntervalSec == 1);
+
 Console.WriteLine($"=== 结果：{pass} 通过 / {fail} 失败 ===");
 return fail == 0 ? 0 : 1;

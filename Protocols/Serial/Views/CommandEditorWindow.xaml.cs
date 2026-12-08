@@ -31,6 +31,23 @@ namespace MultiSerialTool.Protocols.Serial
             FormatBox.SelectedValue = string.Equals(existing.Format, "ascii",
                 System.StringComparison.OrdinalIgnoreCase) ? "ascii" : "hex";
             AutoSendBox.IsChecked = existing.IsAuto;
+            AppendBox.SelectedValue = existing.Append;
+            MultiLineBox.IsChecked = existing.MultiLine;
+            PeriodicBox.IsChecked = existing.Periodic;
+            IntervalBox.EditValue = existing.IntervalSec;
+        }
+
+        /// <summary>间隔秒数：留空或非法值按 1 秒处理</summary>
+        private int ReadIntervalSec()
+        {
+            try
+            {
+                return Math.Max(1, System.Convert.ToInt32(IntervalBox.EditValue));
+            }
+            catch
+            {
+                return 1;
+            }
         }
 
         private void Ok_Click(object sender, RoutedEventArgs e)
@@ -57,6 +74,10 @@ namespace MultiSerialTool.Protocols.Serial
             }
 
             var format = FormatBox.SelectedValue as string ?? "hex";
+            var append = AppendBox.SelectedValue as string ?? "none";
+            bool multiLine = MultiLineBox.IsChecked == true;
+            bool periodic = PeriodicBox.IsChecked == true;
+            int intervalSec = ReadIntervalSec();
             var mode = auto ? CommandRuleMode.Auto : CommandRuleMode.Manual;
 
             if (_existing is not null)
@@ -65,6 +86,10 @@ namespace MultiSerialTool.Protocols.Serial
                 _existing.TxFrame = frame;
                 _existing.TriggerFrame = trigger;
                 _existing.Format = format;
+                _existing.Append = append;
+                _existing.MultiLine = multiLine;
+                _existing.Periodic = periodic;
+                _existing.IntervalSec = intervalSec;
                 _existing.Mode = mode;
                 Result = _existing;
             }
@@ -76,6 +101,10 @@ namespace MultiSerialTool.Protocols.Serial
                     TxFrame = frame,
                     TriggerFrame = trigger,
                     Format = format,
+                    Append = append,
+                    MultiLine = multiLine,
+                    Periodic = periodic,
+                    IntervalSec = intervalSec,
                     Mode = mode
                 };
             }

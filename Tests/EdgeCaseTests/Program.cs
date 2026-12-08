@@ -223,6 +223,35 @@ Check("Chart-LED功率取本行",
     ledValues.TryGetValue("power", out var lp) && Math.Abs(lp - 5.90) < 1e-9,
     $"LED power={lp}");
 
+// 7c. 自动识别：日志行 → 规则文本，生成的规则必须能回匹配原日志
+var autoRuleMethod = typeof(MultiSerialTool.Views.ChartView)
+    .GetMethod("BuildAutoRuleText", BindingFlags.NonPublic | BindingFlags.Static)!;
+string AutoRule(params string[] lines) =>
+    (string)autoRuleMethod.Invoke(null, new object[] { lines })!;
+
+const string sampleLine =
+    "2026-12-8 10:34:52  Voltage = 277.95, Current = 1.30, Power = 350.64, Total energy = 1835.43, Energy address = 1884";
+var autoText = AutoRule(
+    "[2026-12-08 18:34:11] RX OnNvmDataChange, state = 1, change size = 88",
+    sampleLine,
+    sampleLine,
+    "RX SWIOTT CTW50x:~#");
+
+Check("Chart-自动识别 生成分段与页签名",
+    autoText.StartsWith("-----chart1 n=\"Voltage\""), autoText.Replace("\n", " | "));
+Check("Chart-自动识别 字段按出现顺序",
+    autoText.Split('\n')[1] ==
+    "Voltage = {%.2f}, Current = {%.2f}, Power = {%.2f}, Total energy = {%.2f}, Energy address = {%.2f}",
+    autoText.Split('\n')[1]);
+
+var autoValues = MatchFields(BuildFields(autoText.Split('\n')[1] + "\n"), sampleLine);
+Check("Chart-自动识别 生成规则可回匹配",
+    autoValues.Count == 5 && Math.Abs(autoValues["Power"] - 350.64) < 1e-9,
+    $"字段数={autoValues.Count}");
+
+Check("Chart-自动识别 无匹配返回空",
+    AutoRule("RX SWIOTT CTW50x:~#", string.Empty) == string.Empty, "空串");
+
 // ============================================================
 // 8. AppInfo —— 版本/命名
 // ============================================================

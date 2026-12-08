@@ -335,6 +335,27 @@ public class CommandRule : System.ComponentModel.INotifyPropertyChanged, IExpect
     /// <summary>命中后延时发送（毫秒，自动方向）</summary>
     public int DelayMs { get => _delayMs; set => Set(ref _delayMs, value); }
 
+    private bool _periodic;
+    /// <summary>定时发送：点击命令开始按 IntervalSec 反复发送，再次点击停止</summary>
+    public bool Periodic { get => _periodic; set => Set(ref _periodic, value); }
+
+    private int _intervalSec = 1;
+    /// <summary>定时发送间隔（秒，最小 1）</summary>
+    public int IntervalSec
+    {
+        get => _intervalSec;
+        set => Set(ref _intervalSec, Math.Max(1, value));
+    }
+
+    private bool _multiLine;
+    /// <summary>多行发送：ASCII 帧按行拆分，每行追加所选换行符后分别发送</summary>
+    public bool MultiLine { get => _multiLine; set => Set(ref _multiLine, value); }
+
+    private bool _isRepeating;
+    /// <summary>定时发送运行态（不序列化），侧边栏据此显示「定时」标记</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsRepeating { get => _isRepeating; set => Set(ref _isRepeating, value); }
+
     private int _maxTimes;
     /// <summary>命中次数上限，0 不限（自动方向）</summary>
     public int MaxTimes { get => _maxTimes; set => Set(ref _maxTimes, value); }

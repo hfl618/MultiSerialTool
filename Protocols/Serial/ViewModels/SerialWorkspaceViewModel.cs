@@ -30,6 +30,7 @@ public class SerialWorkspaceViewModel : ViewModelBase
 
             if (SetProperty(ref _device, value))
             {
+                StopAllSending();
                 RaisePropertyChanged(nameof(CurrentLogEntries));
                 RaisePropertyChanged(nameof(CurrentStatusText));
                 RaisePropertyChanged(nameof(SendText));
@@ -226,6 +227,24 @@ public class SerialWorkspaceViewModel : ViewModelBase
     /// <summary>待学习的一次命令发送（命令名、实际发出帧、发送时刻）</summary>
     private (string Name, string Frame, DateTime At)? _pendingLearn;
 
+    /// <summary>定时发送中的命令与各自的定时器</summary>
+    private readonly Dictionary<CommandRule, System.Windows.Threading.DispatcherTimer> _periodicTimers = new();
+
+    /// <summary>轮发序列（开始时选中的命令快照，保持列表顺序）</summary>
+    private List<CommandRule> _rotationItems = new();
+
+    /// <summary>轮发定时器与当前序号</summary>
+    private System.Windows.Threading.DispatcherTimer? _rotationTimer;
+    private int _rotationIndex;
+
+    private bool _isRotating;
+    /// <summary>选中命令是否正在轮发</summary>
+    public bool IsRotating
+    {
+        get => _isRotating;
+        private set => SetProperty(ref _isRotating, value);
+    }
+
     /// <summary>发送命令</summary>
     public RelayCommand SendCommand { get; }
 
@@ -234,6 +253,9 @@ public class SerialWorkspaceViewModel : ViewModelBase
 
     /// <summary>侧边栏命令点击：发送该命令并启动断言，参数为 CommandRule</summary>
     public RelayCommand<CommandRule> CommandClickCommand { get; }
+
+    /// <summary>开始/停止轮发选中的命令</summary>
+    public RelayCommand ToggleRotationCommand { get; }
 
     /// <summary>新增一条命令（侧边栏 +）</summary>
     public RelayCommand AddCommandItemCommand { get; }
@@ -293,6 +315,8 @@ public class SerialWorkspaceViewModel : ViewModelBase
         RefreshRowCommand = new RelayCommand<FieldValueRow>(
             row => { if (row is not null) FieldRequested?.Invoke(row.Key); });
         CommandClickCommand = new RelayCommand<CommandRule>(ExecuteCommand);
+        ToggleRotationCommand = new RelayCommand(ToggleRotation,
+            () => IsRotating || SelectedCommandCount > 0);
         AddCommandItemCommand = new RelayCommand(AddCommandItem);
         DeleteSelectedCommand = new RelayCommand(DeleteSelected,
             () => SelectedCommandCount > 0);
@@ -354,6 +378,7 @@ public class SerialWorkspaceViewModel : ViewModelBase
     private void RebuildFromRule()
     {
         _expectationRunner.CancelAll();
+        StopAllSending();
 
         foreach (var existing in CommandItems)
             existing.PropertyChanged -= OnCommandItemPropertyChanged;
@@ -481,6 +506,7 @@ public class SerialWorkspaceViewModel : ViewModelBase
             return;
 
         var rule = RuleSessionService.Current.CurrentRule;
+        StopAllSending();
         foreach (var cmd in targets)
         {
             cmd.PropertyChanged -= OnCommandItemPropertyChanged;
@@ -506,7 +532,10 @@ public class SerialWorkspaceViewModel : ViewModelBase
             Owner = System.Windows.Application.Current?.MainWindow
         };
         if (editor.ShowDialog() == true)
+        {
+            StopPeriodic(cmd);
             PersistCommands();
+        }
     }
 
     /// <summary>整块上移(-1)/下移(+1)选中命令，保持相对顺序</summary>
@@ -590,20 +619,148 @@ public class SerialWorkspaceViewModel : ViewModelBase
         RuleEditor.RefreshAutoReplies();
     }
 
-    /// <summary>点击侧边栏命令：组装帧 → 统一发送 → 启动断言等待</summary>
+    /// <summary>点击侧边栏命令：单次发送；勾选了定时发送则切换定时器</summary>
     private void ExecuteCommand(CommandRule? cmd)
     {
         if (cmd is null || _device is null)
             return;
 
+        if (cmd.Periodic)
+        {
+            TogglePeriodic(cmd);
+            return;
+        }
+
+        SendCommandOnce(cmd);
+    }
+
+    /// <summary>定时发送启停：运行中再点一次即停止</summary>
+    private void TogglePeriodic(CommandRule cmd)
+    {
+        if (_periodicTimers.ContainsKey(cmd))
+        {
+            StopPeriodic(cmd);
+            return;
+        }
+
+        StopRotation();
+        SendCommandOnce(cmd, expecting: false);
+
+        var timer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(Math.Max(1, cmd.IntervalSec))
+        };
+        timer.Tick += (_, _) => SendCommandOnce(cmd, expecting: false);
+
+        _periodicTimers[cmd] = timer;
+        cmd.IsRepeating = true;
+        timer.Start();
+    }
+
+    /// <summary>停止单条命令的定时发送</summary>
+    private void StopPeriodic(CommandRule cmd)
+    {
+        if (_periodicTimers.Remove(cmd, out var timer))
+            timer.Stop();
+        cmd.IsRepeating = false;
+    }
+
+    /// <summary>停止全部定时发送（切换设备/换规则/关闭时调用，避免发到别的端口）</summary>
+    private void StopAllPeriodic()
+    {
+        foreach (var timer in _periodicTimers.Values)
+            timer.Stop();
+        foreach (var cmd in _periodicTimers.Keys)
+            cmd.IsRepeating = false;
+        _periodicTimers.Clear();
+    }
+
+    /// <summary>
+    /// 轮发选中命令：按列表顺序依次发送并循环，
+    /// 每条命令发完后按它自己的定时间隔等待，运行中再点一次停止。
+    /// </summary>
+    private void ToggleRotation()
+    {
+        if (_isRotating)
+        {
+            StopRotation();
+            return;
+        }
+
+        var selected = SelectedCommands();
+        if (selected.Count == 0 || _device is null)
+            return;
+
+        StopAllPeriodic();
+
+        // 保持侧边栏的显示顺序，而不是按点击选中的顺序
+        _rotationItems = CommandItems.Where(selected.Contains).ToList();
+        _rotationIndex = 0;
+
+        _rotationTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        _rotationTimer.Tick += (_, _) => SendNextRotationItem();
+        IsRotating = true;
+
+        SendNextRotationItem();
+        _rotationTimer.Start();
+    }
+
+    /// <summary>轮发一条：发出当前序号的命令，并按它自己的间隔等待下一条</summary>
+    private void SendNextRotationItem()
+    {
+        if (_rotationItems.Count == 0)
+        {
+            StopRotation();
+            return;
+        }
+
+        if (_rotationIndex >= _rotationItems.Count)
+            _rotationIndex = 0;
+
+        var cmd = _rotationItems[_rotationIndex];
+        SendCommandOnce(cmd, expecting: false);
+        _rotationIndex++;
+
+        if (_rotationTimer is not null)
+            _rotationTimer.Interval = TimeSpan.FromSeconds(Math.Max(1, cmd.IntervalSec));
+    }
+
+    /// <summary>停止轮发</summary>
+    private void StopRotation()
+    {
+        _rotationTimer?.Stop();
+        _rotationTimer = null;
+        _rotationItems.Clear();
+        _rotationIndex = 0;
+        IsRotating = false;
+    }
+
+    /// <summary>停止所有自动发送（定时发送与轮发）</summary>
+    private void StopAllSending()
+    {
+        StopAllPeriodic();
+        StopRotation();
+    }
+
+    /// <summary>执行一次命令发送：组装帧 → 统一发送 → 启动断言等待</summary>
+    private void SendCommandOnce(CommandRule cmd, bool expecting = true)
+    {
+        if (_device is null)
+            return;
+
         TestSessionService.Current.BeginTest(_device, cmd.Name);
-        var frame = BuildCommandFrame(cmd);
+        var frame = CommandFrame.Build(cmd);
         if (string.IsNullOrEmpty(frame))
             return;
 
         bool isHex = string.Equals(cmd.Format, "hex", StringComparison.OrdinalIgnoreCase);
         TxSubmitted?.Invoke(isHex ? SerialTxPayload.FromHex(frame) : SerialTxPayload.FromText(frame));
-        if (cmd.Expect is not null)
+
+        // 定时发送每次都重开断言会把等待状态反复重置，只在单次发送时判定
+        if (expecting && cmd.Expect is not null)
             _expectationRunner.Start(cmd);
 
         // 学习模式：记录本次发送，等设备返回的首个接收组录成自动应答
@@ -705,25 +862,9 @@ public class SerialWorkspaceViewModel : ViewModelBase
         if (cmd is null)
             return false;
 
-        ExecuteCommand(cmd);
+        // 流程调用固定只发一次，不受定时发送开关影响
+        SendCommandOnce(cmd);
         return true;
-    }
-
-    /// <summary>组装统一命令的待发送帧：HEX 走 CRC 占位替换，ASCII 追加换行后缀</summary>
-    private static string BuildCommandFrame(CommandRule cmd)
-    {
-        if (string.Equals(cmd.Format, "ascii", StringComparison.OrdinalIgnoreCase))
-        {
-            return cmd.Append.ToLowerInvariant() switch
-            {
-                "crlf" => cmd.TxFrame + "\r\n",
-                "lf" => cmd.TxFrame + "\n",
-                "crc" => cmd.TxFrame + "\r",
-                _ => cmd.TxFrame
-            };
-        }
-
-        return Crc16.ReplacePlaceholder(FrameMatcher.NormalizeHex(cmd.TxFrame));
     }
 
     /// <summary>单字段刷新：把字段 Key 交给外层 VM 下发查询帧</summary>
@@ -856,6 +997,15 @@ public class SerialWorkspaceViewModel : ViewModelBase
 
     private void OnDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        // 断开后继续定时发送只会每秒报一次发送失败，直接在断开时停掉
+        if (e.PropertyName is nameof(SerialDeviceInfo.State)
+            && sender is SerialDeviceInfo device
+            && ReferenceEquals(device, _device)
+            && device.State != DeviceState.Connected)
+        {
+            StopAllSending();
+        }
+
         if (e.PropertyName is nameof(SerialDeviceInfo.StatusText)
             or nameof(SerialDeviceInfo.State))
         {
