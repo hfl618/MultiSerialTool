@@ -1,13 +1,19 @@
 [
   {
-    "version": "1.0.8",
-    "date": "2026-11-25",
+    "version": "1.0.9",
+    "date": "2026-12-08",
     "notes": [
       "Custom commands in the quick panel now support line endings and multi-line sending: an ASCII frame can end with none, CRLF, LF or CR, and with multi-line enabled the frame is split per line and each line is sent with the chosen ending; this also fixes CR not being appended when selected",
       "Custom commands in the quick panel now support periodic sending: enable it and set an interval in seconds when adding or editing a command, click the command to send repeatedly at that interval and click again to stop, with a Timer mark shown after the command name in the sidebar; without it a click still sends once",
       "Periodic sending stops automatically when switching device or rule, deleting a command, or editing a command, so old content is never sent to another port",
       "The quick panel can now rotate commands: Ctrl or Shift select several commands and click the rotate button in the header (or Rotate selected in the context menu) to send them one after another in list order, waiting each command's own interval after it is sent, cycling until stopped; the button turns into a pause icon while running, and rotation stops on device switch, disconnect, rule change or command deletion",
-      "The chart page gains Auto-detect: it reads the pasted log or what the chart's source port has already received, recognises \"field = value / field: value\" pairs, and builds the rule tabs and curves from them, so no placeholder template has to be written by hand",
+      "The chart page gains Auto-detect: it reads the pasted log or what the chart's source port has already received, recognises \"field = value / field: value\" pairs, and builds the rule tabs and curves from them, so no placeholder template has to be written by hand"
+    ]
+  },
+  {
+    "version": "1.0.8",
+    "date": "2026-11-25",
+    "notes": [
       "The Name column in the rule page command table is now Expected Reply: it is compared byte by byte with the actual reply recorded in Send Frame, and a row turns green on a match and red on a difference",
       "Expected Reply accepts either HEX or ASCII: when one side is HEX and the other ASCII the comparison falls back to the actual bytes, and nothing is judged while either field is empty",
       "Upgrade compatibility: the name of a legacy auto-reply is carried into Expected Reply during migration, so existing notes are not lost, and the engine tests cover the new behaviour",
