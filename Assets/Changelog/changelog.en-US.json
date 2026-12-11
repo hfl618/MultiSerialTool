@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.1.1",
+    "date": "2026-12-11",
+    "notes": [
+      "The chart Hour and Day scales no longer merge the reports of one hour or one day onto the same position: each whole hour or day shows only the recorded point closest to that moment, keeping its real time and value, and switching back to Second, Minute or Auto shows every point again",
+      "The header of the chart crosshair box now always shows the full timestamp of the point it hits (yyyy-MM-dd HH:mm:ss) instead of only the whole hour",
+      "Fix the GitHub address in the About window not showing: the link text is now filled in by the window code, so the address displays and opens again",
+      "Escape now closes the About, Export History and Replay windows, and on the main window it returns from the Settings or Log overlay to the device area"
+    ]
+  },
+  {
     "version": "1.1.0",
     "date": "2026-12-11",
     "notes": [

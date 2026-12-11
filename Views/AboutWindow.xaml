@@ -23,7 +23,7 @@
         <StackPanel DockPanel.Dock="Top">
             <TextBlock Text="{Binding AppName}" FontSize="24" FontWeight="Bold"/>
             <TextBlock Margin="0,14,0,4" TextWrapping="NoWrap">
-                <Run Text="{loc:Translate GitHub 地址：}"/><Hyperlink NavigateUri="{Binding GitHubUrl}" RequestNavigate="Hyperlink_RequestNavigate"><Run Text="{Binding GitHubUrl}"/></Hyperlink>
+                <Run Text="{loc:Translate GitHub 地址：}"/><Hyperlink x:Name="GitHubLink" RequestNavigate="Hyperlink_RequestNavigate"><Run x:Name="GitHubUrlRun"/></Hyperlink>
             </TextBlock>
 
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">

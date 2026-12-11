@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using MultiSerialTool.Models.Localization;
 using MultiSerialTool.Protocols.Serial;
 using MultiSerialTool.Shared;
@@ -34,6 +35,15 @@ public partial class ReplayWindow : Window
 
         _workspace.PropertyChanged += OnWorkspacePropertyChanged;
         _device.PropertyChanged += OnDevicePropertyChanged;
+
+        // Esc 关闭窗口：正在导入时由 OnClosed 取消，避免后台继续注入
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape)
+                return;
+            Close();
+            e.Handled = true;
+        };
 
         UpdateButtons();
     }

@@ -11,6 +11,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using MultiSerialTool.Models;
 using MultiSerialTool.Protocols.Instruments;
+using MultiSerialTool.ViewModels;
 
 namespace MultiSerialTool.Views;
 
@@ -58,6 +59,21 @@ public partial class MainWindow : Window
             if (DataContext is IDisposable disposable)
                 disposable.Dispose();
         };
+    }
+
+    /// <summary>Esc：在设置/日志覆盖层时返回设备区；主界面本身不关闭</summary>
+    protected override void OnPreviewKeyDown(System.Windows.Input.KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+
+        if (e.Handled || e.Key != Key.Escape)
+            return;
+
+        if (DataContext is MainViewModel { HasOverlay: true } main)
+        {
+            main.ShowWorkspaceCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using MultiSerialTool.Models.Localization;
 using MultiSerialTool.Services.Storage;
 
@@ -15,6 +16,14 @@ public partial class ExportHistoryWindow : Window
     {
         InitializeComponent();
         LoadRows();
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape)
+                return;
+            Close();
+            e.Handled = true;
+        };
     }
 
     private void LoadRows()

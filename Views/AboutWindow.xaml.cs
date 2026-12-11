@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Navigation;
 
 namespace MultiSerialTool.Views;
@@ -16,6 +17,18 @@ public partial class AboutWindow : Window
         InitializeComponent();
         DataContext = _viewModel;
         Closed += (_, _) => _viewModel.Dispose();
+
+        // Run 位于 Hyperlink 内时不继承 DataContext，地址直接用代码填充
+        GitHubUrlRun.Text = _viewModel.GitHubUrl;
+        GitHubLink.NavigateUri = new Uri(_viewModel.GitHubUrl);
+
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape)
+                return;
+            Close();
+            e.Handled = true;
+        };
     }
 
     /// <summary>点击 GitHub 链接：用系统默认浏览器打开，异常保护</summary>

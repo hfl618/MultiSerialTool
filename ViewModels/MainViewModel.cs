@@ -54,6 +54,9 @@ public class MainViewModel : ViewModelBase, IDisposable
     public object? RightContent =>
         _overlay ?? (CurrentViewModel as ProtocolViewModelBase)?.Workspace;
 
+    /// <summary>设置/日志覆盖层是否打开（供 Esc 返回设备区判断）</summary>
+    public bool HasOverlay => _overlay is not null;
+
     public RelayCommand ShowSettingsCommand { get; }
     public RelayCommand ShowWorkspaceCommand { get; }
     public RelayCommand ShowLogCommand { get; }

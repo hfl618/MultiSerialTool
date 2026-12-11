@@ -216,6 +216,7 @@ namespace MultiSerialTool.Views
             }
             runtime.AnchorRegex = rules.Count > 0 ? rules[0].ValueRegex : null;
             ApplyAxes(runtime);
+            ApplyScale(runtime);
 
             ChartTabs.Items.Add(new DXTabItem { Header = tabName, Content = chart });
             return runtime;
@@ -586,13 +587,21 @@ namespace MultiSerialTool.Views
                 SnapMode = CrosshairSnapMode.NearestArgument,
                 ShowCrosshairLabels = true,
                 ShowValueLabels = true,
-                ShowArgumentLabels = true
+                ShowArgumentLabels = true,
+                // 方框头部同样固定完整时间，不随小时/天刻度只显示整点
+                GroupHeaderPattern = "{A:yyyy-MM-dd HH:mm:ss}"
             };
 
             var diagram = new XYDiagram2D();
             diagram.AxisX = new AxisX2D
             {
                 Visible = true,
+                // 十字光标的参数标签固定显示命中点的完整时间；否则按小时/天刻度格式化后
+                // 只剩整点（如 0:00），看起来像多个点被合并，无法确认是哪一个上报点
+                CrosshairAxisLabelOptions = new CrosshairAxisLabelOptions
+                {
+                    Pattern = "{A:yyyy-MM-dd HH:mm:ss}"
+                },
                 // AggregateFunction 默认 Average：同一时间刻度区间内的多个上报点会被取平均，
                 // 曲线显示的上报值并不存在（如功率 0.36 与 141.08 合成 70.72），必须关闭
                 DateTimeScaleOptions = new AutomaticDateTimeScaleOptions
@@ -835,6 +844,7 @@ namespace MultiSerialTool.Views
                 {
                     foreach (var series in f.Segments)
                         series.Points.Clear();
+                    f.RawPoints.Clear();
                     f.HasData = false;
                     f.Min = double.MaxValue;
                     f.Max = double.MinValue;
@@ -898,26 +908,41 @@ namespace MultiSerialTool.Views
             }
         }
 
-        // 时间刻度切换：自动/秒/分钟/小时/天，应用到所有图表的横轴（每个轴独立实例，避免共享）
+        // 时间刻度切换：自动/秒/分钟/小时/天，应用到所有图表的横轴（每个轴独立实例，避免共享）。
+        // 小时/天不再把 MeasureUnit 设为 Hour/Day：DevExpress 会把数据点的参数精度截断到该单位，
+        // 同一小时内的多个上报点因此落到同一个 X（看起来是合并）。改为保留秒级精度，
+        // 由 RebuildSeries 只保留“最接近整时/整天”的那个原始点。
         private void ScaleBox_SelectionChanged(
             object sender, System.Windows.Controls.SelectionChangedEventArgs e)
         {
-            if (ChartTabs is null)
+            foreach (var tab in _tabs)
+            {
+                ApplyScale(tab);
+            }
+        }
+
+        private void ApplyScale(TabRuntime tab)
+        {
+            if (tab.Chart?.Diagram is not XYDiagram2D diag || diag.AxisX is null)
             {
                 return;
             }
 
-            foreach (var item in ChartTabs.Items)
+            diag.AxisX.DateTimeScaleOptions = CreateScaleOptions(ScaleBox.SelectedIndex);
+            // 轴标签对象默认是 null，需要先创建再设置格式
+            var axisLabel = diag.AxisX.Label ??= new AxisLabel();
+            // 参数精度是秒，刻度标签仍按小时/天显示，避免出现 HH:mm:ss 的密集标签
+            axisLabel.TextPattern = ScaleBox.SelectedIndex switch
             {
-                if (item is not DXTabItem tab ||
-                    tab.Content is not ChartControl chart ||
-                    chart.Diagram is not XYDiagram2D diag ||
-                    diag.AxisX is null)
-                {
-                    continue;
-                }
+                3 => "{A:HH:mm}",
+                4 => "{A:MM-dd}",
+                _ => string.Empty
+            };
 
-                diag.AxisX.DateTimeScaleOptions = CreateScaleOptions(ScaleBox.SelectedIndex);
+            bool reduced = IsReducedScale;
+            foreach (var field in tab.Fields)
+            {
+                RebuildSeries(field, reduced);
             }
         }
 
@@ -937,16 +962,22 @@ namespace MultiSerialTool.Views
                     GridAlignment = DateTimeGridAlignment.Minute,
                     AggregateFunction = AggregateFunction.None
                 },
+                // 小时/天：只固定网格与标签的对齐单位，MeasureUnit 保持秒，
+                // 否则数据点的时间会被截断到整点/整天，多个点叠在同一列
                 3 => new ManualDateTimeScaleOptions
                 {
-                    MeasureUnit = DateTimeMeasureUnit.Hour,
+                    MeasureUnit = DateTimeMeasureUnit.Second,
                     GridAlignment = DateTimeGridAlignment.Hour,
+                    GridSpacing = 1,
+                    AutoGrid = false,
                     AggregateFunction = AggregateFunction.None
                 },
                 4 => new ManualDateTimeScaleOptions
                 {
-                    MeasureUnit = DateTimeMeasureUnit.Day,
+                    MeasureUnit = DateTimeMeasureUnit.Second,
                     GridAlignment = DateTimeGridAlignment.Day,
+                    GridSpacing = 1,
+                    AutoGrid = false,
                     AggregateFunction = AggregateFunction.None
                 },
                 _ => new AutomaticDateTimeScaleOptions
@@ -954,6 +985,89 @@ namespace MultiSerialTool.Views
                     AggregateFunction = AggregateFunction.None
                 }
             };
+        }
+
+        // 小时/天刻度：每个整数小时/天只显示最接近该整点的原始上报点
+        private bool IsReducedScale => ScaleBox is not null && ScaleBox.SelectedIndex is 3 or 4;
+
+        private long CurrentScaleUnitTicks => ScaleBox.SelectedIndex == 3
+            ? TimeSpan.TicksPerHour
+            : TimeSpan.TicksPerDay;
+
+        // 按四舍五入归到最近的整时/整天，再取该桶内离整点最近的点
+        private static long BucketKey(DateTime time, long unitTicks)
+            => (time.Ticks + unitTicks / 2) / unitTicks;
+
+        private static long BucketDelta(DateTime time, long unitTicks)
+            => Math.Abs(time.Ticks - BucketKey(time, unitTicks) * unitTicks);
+
+        /// <summary>
+        /// 按当前刻度重建一条曲线的显示点：小时/天刻度下每个桶只保留离整点最近的上报点，
+        /// 其余刻度恢复全部原始点。原始点始终保留在 FieldBinding.RawPoints 中，切换不丢数据。
+        /// </summary>
+        private void RebuildSeries(FieldBinding field, bool reduced)
+        {
+            foreach (var (series, raw) in field.RawPoints)
+            {
+                raw.BucketIndex.Clear();
+                raw.BucketDelta.Clear();
+                series.Points.Clear();
+
+                if (!reduced)
+                {
+                    foreach (var p in raw.Points)
+                        series.Points.Add(new SeriesPoint(p.Time, p.Value));
+                    continue;
+                }
+
+                long unit = CurrentScaleUnitTicks;
+                var best = new Dictionary<long, (long Delta, DateTime Time, double Value)>();
+                foreach (var p in raw.Points)
+                {
+                    long key = BucketKey(p.Time, unit);
+                    long delta = BucketDelta(p.Time, unit);
+                    if (!best.TryGetValue(key, out var current) || delta < current.Delta)
+                        best[key] = (delta, p.Time, p.Value);
+                }
+
+                foreach (var pair in best.OrderBy(b => b.Value.Time))
+                {
+                    raw.BucketIndex[pair.Key] = series.Points.Count;
+                    raw.BucketDelta[pair.Key] = pair.Value.Delta;
+                    series.Points.Add(new SeriesPoint(pair.Value.Time, pair.Value.Value));
+                }
+            }
+        }
+
+        // 新点到达时增量维护显示：非小时/天刻度直接追加；小时/天刻度按桶比较是否更接近整点
+        private void AppendPoint(FieldBinding field, SplineSeries2D series, DateTime time, double value)
+        {
+            var raw = field.RawOf(series);
+            raw.Points.Add((time, value));
+
+            if (!IsReducedScale)
+            {
+                series.Points.Add(new SeriesPoint(time, value));
+                return;
+            }
+
+            long unit = CurrentScaleUnitTicks;
+            long key = BucketKey(time, unit);
+            long delta = BucketDelta(time, unit);
+
+            if (raw.BucketIndex.TryGetValue(key, out int index))
+            {
+                if (delta < raw.BucketDelta[key])
+                {
+                    series.Points[index] = new SeriesPoint(time, value);
+                    raw.BucketDelta[key] = delta;
+                }
+                return;
+            }
+
+            raw.BucketIndex[key] = series.Points.Count;
+            raw.BucketDelta[key] = delta;
+            series.Points.Add(new SeriesPoint(time, value));
         }
 
         // 列名含点号（tab.字段）会被默认绑定当成属性导航导致空白，改用索引器路径 [列名]；
@@ -1031,7 +1145,7 @@ namespace MultiSerialTool.Views
                     }
 
                     field.LastTime = group.Time;
-                    series.Points.Add(new SeriesPoint(group.Time, value));
+                    AppendPoint(field, series, group.Time, value);
                     field.HasData = true;
                     field.Min = Math.Min(field.Min, value);
                     field.Max = Math.Max(field.Max, value);
@@ -1183,6 +1297,18 @@ namespace MultiSerialTool.Views
             public Regex ValueRegex { get; set; } = RegexValue();
             // 该字段的曲线段：数据中断（间隔过长）时另起一段，段与段之间不连线
             public List<SplineSeries2D> Segments { get; } = new();
+            // 每段曲线收到的全部原始上报点；小时/天刻度只显示离整点最近的点，切换回来恢复全部
+            public Dictionary<SplineSeries2D, SeriesRaw> RawPoints { get; } = new();
+
+            public SeriesRaw RawOf(SplineSeries2D series)
+            {
+                if (!RawPoints.TryGetValue(series, out var raw))
+                {
+                    raw = new SeriesRaw();
+                    RawPoints[series] = raw;
+                }
+                return raw;
+            }
             public int ColorIndex { get; set; }
             // 上一次收到该字段上报的时间，以及与最近上报间隔样本，用于判断数据中断
             public DateTime? LastTime { get; set; }
@@ -1194,6 +1320,14 @@ namespace MultiSerialTool.Views
             public double Min { get; set; } = double.MaxValue;
             public double Max { get; set; } = double.MinValue;
             public double AbsMax => !HasData ? 0 : Math.Max(Math.Abs(Min), Math.Abs(Max));
+        }
+
+        // 一段曲线的原始上报点，以及小时/天抽稀显示时桶到显示点下标的映射
+        internal sealed class SeriesRaw
+        {
+            public List<(DateTime Time, double Value)> Points { get; } = new();
+            public Dictionary<long, int> BucketIndex { get; } = new();
+            public Dictionary<long, long> BucketDelta { get; } = new();
         }
 
         private static Regex RegexValue() => new(".*");
