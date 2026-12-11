@@ -557,8 +557,8 @@ namespace MultiSerialTool.Views
             return new Regex(pattern, RegexOptions.Compiled);
         }
 
-        // 构建空图表：时间横轴可见，每个字段一条折线
-        private (ChartControl chart, List<LineSeries2D> series)
+        // 构建空图表：时间横轴可见，每个字段一条平滑曲线
+        private (ChartControl chart, List<SplineSeries2D> series)
             BuildEmptyChart(List<FieldRule> rules)
         {
             var chart = new ChartControl
@@ -575,10 +575,14 @@ namespace MultiSerialTool.Views
                 Margin = new Thickness(6, 2, 6, 2)
             };
 
-            // 十字光标吸附到最近的真实上报点：无数据的时刻不显示坐标值，只给出最近一条上报的原始值
+            // 十字光标只做对齐参考：隐藏各曲线的取值标签，避免在两点之间显示插值出来的数值；
+            // 查看具体数值时悬停到数据点圆点上，提示框给的是该条上报的原始值。
             chart.CrosshairOptions = new CrosshairOptions
             {
-                SnapMode = CrosshairSnapMode.NearestArgument
+                SnapMode = CrosshairSnapMode.NearestArgument,
+                ShowCrosshairLabels = false,
+                ShowValueLabels = false,
+                ShowArgumentLabels = false
             };
 
             var diagram = new XYDiagram2D();
@@ -611,7 +615,7 @@ namespace MultiSerialTool.Views
 
             chart.Diagram = diagram;
 
-            var list = new List<LineSeries2D>();
+            var list = new List<SplineSeries2D>();
             int colorIndex = 0;
             foreach (var rule in rules)
             {
@@ -624,9 +628,9 @@ namespace MultiSerialTool.Views
             return (chart, list);
         }
 
-        // 按统一调色板与样式创建一条曲线：相邻上报点用直线连接并显示数据点标记。
-        // 不做样条平滑——平滑会在两点之间画出原始数据里并不存在的取值。
-        private LineSeries2D CreateSeries(string legend, int colorIndex) => new()
+        // 按统一调色板与样式创建一条曲线：样条平滑只影响观感，数据点、提示框与导出
+        // 仍是原始上报值；十字光标不显示两点之间的插值数值。
+        private SplineSeries2D CreateSeries(string legend, int colorIndex) => new()
         {
             DisplayName = legend,
             MarkerVisible = true,
@@ -1126,7 +1130,7 @@ namespace MultiSerialTool.Views
             public string Legend { get; set; } = string.Empty;
             public string Column { get; set; } = string.Empty;
             public Regex ValueRegex { get; set; } = RegexValue();
-            public LineSeries2D Series { get; set; } = null!;
+            public SplineSeries2D Series { get; set; } = null!;
             // 独立量程时该曲线使用的右侧纵轴，取消独立量程后保留并隐藏以便再次勾选
             public SecondaryAxisY2D? Axis { get; set; }
             // 已收到数据的最小/最大值，用于判断哪条曲线量级明显更小
