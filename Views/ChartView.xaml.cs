@@ -557,8 +557,8 @@ namespace MultiSerialTool.Views
             return new Regex(pattern, RegexOptions.Compiled);
         }
 
-        // 构建空图表：时间横轴可见，每个字段一条平滑曲线
-        private (ChartControl chart, List<SplineSeries2D> series)
+        // 构建空图表：时间横轴可见，每个字段一条折线
+        private (ChartControl chart, List<LineSeries2D> series)
             BuildEmptyChart(List<FieldRule> rules)
         {
             var chart = new ChartControl
@@ -611,7 +611,7 @@ namespace MultiSerialTool.Views
 
             chart.Diagram = diagram;
 
-            var list = new List<SplineSeries2D>();
+            var list = new List<LineSeries2D>();
             int colorIndex = 0;
             foreach (var rule in rules)
             {
@@ -624,9 +624,9 @@ namespace MultiSerialTool.Views
             return (chart, list);
         }
 
-        // 按统一调色板与样式创建一条曲线：样条平滑只改善观感，真实取值仍以数据点为准
-        //（提示框与十字光标只读上报点，不显示两点之间的插值）。
-        private SplineSeries2D CreateSeries(string legend, int colorIndex) => new()
+        // 按统一调色板与样式创建一条曲线：相邻上报点用直线连接并显示数据点标记。
+        // 不做样条平滑——平滑会在两点之间画出原始数据里并不存在的取值。
+        private LineSeries2D CreateSeries(string legend, int colorIndex) => new()
         {
             DisplayName = legend,
             MarkerVisible = true,
@@ -1126,7 +1126,7 @@ namespace MultiSerialTool.Views
             public string Legend { get; set; } = string.Empty;
             public string Column { get; set; } = string.Empty;
             public Regex ValueRegex { get; set; } = RegexValue();
-            public SplineSeries2D Series { get; set; } = null!;
+            public LineSeries2D Series { get; set; } = null!;
             // 独立量程时该曲线使用的右侧纵轴，取消独立量程后保留并隐藏以便再次勾选
             public SecondaryAxisY2D? Axis { get; set; }
             // 已收到数据的最小/最大值，用于判断哪条曲线量级明显更小
