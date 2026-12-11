@@ -578,14 +578,13 @@ namespace MultiSerialTool.Views
                 Margin = new Thickness(6, 2, 6, 2)
             };
 
-            // 十字光标只做对齐参考：隐藏各曲线的取值标签，避免在两点之间显示插值出来的数值；
-            // 查看具体数值时悬停到数据点圆点上，提示框给的是该条上报的原始值。
-            chart.CrosshairOptions = new CrosshairOptions
+            // 关闭十字光标：它会按光标位置对曲线做插值，显示的数值与原始上报并不一致。
+            // 查看数值改为悬停数据点圆点，提示框只显示该条上报的时间与原始值。
+            chart.CrosshairEnabled = false;
+            chart.ToolTipOptions = new ToolTipOptions
             {
-                SnapMode = CrosshairSnapMode.NearestArgument,
-                ShowCrosshairLabels = false,
-                ShowValueLabels = false,
-                ShowArgumentLabels = false
+                ShowForPoints = true,
+                ShowForSeries = false
             };
 
             var diagram = new XYDiagram2D();
@@ -639,6 +638,7 @@ namespace MultiSerialTool.Views
             ShowInLegend = showInLegend,
             MarkerVisible = true,
             MarkerSize = 3,
+            ToolTipEnabled = true,
             ToolTipPointPattern = "{}{A:HH:mm:ss}  {S}: {V:0.00}",
             Brush = new SolidColorBrush(SeriesPalette[colorIndex % SeriesPalette.Length]),
             LineStyle = new LineStyle { Thickness = 2 }
