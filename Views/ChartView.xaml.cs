@@ -205,8 +205,9 @@ namespace MultiSerialTool.Views
                 {
                     Legend = rules[i].Legend,
                     ValueRegex = rules[i].ValueRegex,
-                    Series = seriesList[i]
+                    ColorIndex = i
                 };
+                fb.Segments.Add(seriesList[i]);
                 fb.Column = $"{tabName}.{fb.Legend}";
                 runtime.Fields.Add(fb);
 
@@ -280,13 +281,15 @@ namespace MultiSerialTool.Views
                         var series = CreateSeries(rule.Legend, runtime.Fields.Count);
                         diagram?.Series.Add(series);
 
-                        runtime.Fields.Add(new FieldBinding
+                        var binding = new FieldBinding
                         {
                             Legend = rule.Legend,
                             ValueRegex = rule.ValueRegex,
-                            Series = series,
+                            ColorIndex = runtime.Fields.Count,
                             Column = column
-                        });
+                        };
+                        binding.Segments.Add(series);
+                        runtime.Fields.Add(binding);
 
                         if (!_recordTable.Columns.Contains(column))
                             _recordTable.Columns.Add(column, typeof(double));
@@ -630,15 +633,30 @@ namespace MultiSerialTool.Views
 
         // 按统一调色板与样式创建一条曲线：样条平滑只影响观感，数据点、提示框与导出
         // 仍是原始上报值；十字光标不显示两点之间的插值数值。
-        private SplineSeries2D CreateSeries(string legend, int colorIndex) => new()
+        private SplineSeries2D CreateSeries(string legend, int colorIndex, bool showInLegend = true) => new()
         {
             DisplayName = legend,
+            ShowInLegend = showInLegend,
             MarkerVisible = true,
             MarkerSize = 3,
             ToolTipPointPattern = "{}{A:HH:mm:ss}  {S}: {V:0.00}",
             Brush = new SolidColorBrush(SeriesPalette[colorIndex % SeriesPalette.Length]),
             LineStyle = new LineStyle { Thickness = 2 }
         };
+
+        // 判为数据中断的阈值：取最近上报间隔的中位数，超过 5 倍（且不少于 2 分钟）才算中断；
+        // 样本不足时按 10 分钟，避免刚接收几帧就误判
+        private static double GapLimit(FieldBinding field)
+        {
+            if (field.GapSamples.Count < 3)
+            {
+                return 600;
+            }
+
+            var sorted = field.GapSamples.ToArray();
+            Array.Sort(sorted);
+            return Math.Max(120, sorted[sorted.Length / 2] * 5);
+        }
 
         // 数据量级相差 10 倍以上才给曲线单独开轴：同量级的曲线留在主轴按真实比例画，
         // 否则每条曲线都被拉满同一高度，形状相近的曲线（如电流与功率）会完全叠在一起。
@@ -711,11 +729,14 @@ namespace MultiSerialTool.Views
             for (int i = 0; i < tab.Fields.Count; i++)
             {
                 var field = tab.Fields[i];
+                var brush = field.Segments[0].Brush;
+
                 if (i != tab.PromotedIndex)
                 {
                     if (field.Axis is not null)
                         field.Axis.Visible = false;
-                    field.Series.AxisY = diagram.AxisY;
+                    foreach (var series in field.Segments)
+                        series.AxisY = diagram.AxisY;
                     continue;
                 }
 
@@ -724,19 +745,20 @@ namespace MultiSerialTool.Views
                     field.Axis = new SecondaryAxisY2D
                     {
                         Alignment = AxisAlignment.Far,
-                        Brush = field.Series.Brush,
+                        Brush = brush,
                         GridLinesVisible = false,
                         Title = new AxisTitle
                         {
                             Content = field.Legend,
-                            Foreground = field.Series.Brush
+                            Foreground = brush
                         }
                     };
                     diagram.SecondaryAxesY.Add(field.Axis);
                 }
 
                 field.Axis.Visible = true;
-                field.Series.AxisY = field.Axis;
+                foreach (var series in field.Segments)
+                    series.AxisY = field.Axis;
             }
         }
 
@@ -809,10 +831,13 @@ namespace MultiSerialTool.Views
             {
                 foreach (var f in tab.Fields)
                 {
-                    f.Series.Points.Clear();
+                    foreach (var series in f.Segments)
+                        series.Points.Clear();
                     f.HasData = false;
                     f.Min = double.MaxValue;
                     f.Max = double.MinValue;
+                    f.LastTime = null;
+                    f.GapSamples.Clear();
                 }
 
                 ApplyAxes(tab);
@@ -980,7 +1005,31 @@ namespace MultiSerialTool.Views
                 foreach (var (column, value) in MatchValues(tab.AnchorRegex, fields, group.CombinedText))
                 {
                     var field = tab.Fields.First(f => f.Column == column);
-                    field.Series.Points.Add(new SeriesPoint(group.Time, value));
+                    var series = field.Segments[^1];
+
+                    if (field.LastTime is DateTime lastTime)
+                    {
+                        double gap = (group.Time - lastTime).TotalSeconds;
+                        if (gap > GapLimit(field))
+                        {
+                            // 长时间没有上报：另起一段曲线，不让样条跨越空档画出虚假走势
+                            var previousAxis = series.AxisY;
+                            series = CreateSeries(field.Legend, field.ColorIndex, showInLegend: false);
+                            if (tab.Chart?.Diagram is XYDiagram2D diagram)
+                                diagram.Series.Add(series);
+                            series.AxisY = previousAxis;
+                            field.Segments.Add(series);
+                        }
+                        else if (gap > 0)
+                        {
+                            field.GapSamples.Add(gap);
+                            if (field.GapSamples.Count > 12)
+                                field.GapSamples.RemoveAt(0);
+                        }
+                    }
+
+                    field.LastTime = group.Time;
+                    series.Points.Add(new SeriesPoint(group.Time, value));
                     field.HasData = true;
                     field.Min = Math.Min(field.Min, value);
                     field.Max = Math.Max(field.Max, value);
@@ -1130,7 +1179,12 @@ namespace MultiSerialTool.Views
             public string Legend { get; set; } = string.Empty;
             public string Column { get; set; } = string.Empty;
             public Regex ValueRegex { get; set; } = RegexValue();
-            public SplineSeries2D Series { get; set; } = null!;
+            // 该字段的曲线段：数据中断（间隔过长）时另起一段，段与段之间不连线
+            public List<SplineSeries2D> Segments { get; } = new();
+            public int ColorIndex { get; set; }
+            // 上一次收到该字段上报的时间，以及与最近上报间隔样本，用于判断数据中断
+            public DateTime? LastTime { get; set; }
+            public List<double> GapSamples { get; } = new();
             // 独立量程时该曲线使用的右侧纵轴，取消独立量程后保留并隐藏以便再次勾选
             public SecondaryAxisY2D? Axis { get; set; }
             // 已收到数据的最小/最大值，用于判断哪条曲线量级明显更小
