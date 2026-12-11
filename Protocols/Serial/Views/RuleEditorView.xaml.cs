@@ -28,4 +28,32 @@ public partial class RuleEditorView : System.Windows.Controls.UserControl
         };
         window.ShowDialog();
     }
+
+    /// <summary>打开导入回放：按记录文件的时间戳重放当前设备的数据</summary>
+    private void BtnReplay_Click(object sender, System.Windows.RoutedEventArgs e)
+    {
+        if (DataContext is not RuleEditorViewModel vm
+            || vm.CurrentDevice is not { } device
+            || vm.Workspace is not { } workspace)
+            return;
+
+        // 同一设备只保留一个回放窗口，重复点击激活已有窗口
+        var existing = System.Windows.Application.Current.Windows
+            .OfType<MultiSerialTool.Views.ReplayWindow>()
+            .FirstOrDefault(window => window.Matches(workspace, device));
+        if (existing is not null)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var owner = System.Windows.Window.GetWindow(this);
+        var replay = new MultiSerialTool.Views.ReplayWindow(workspace, device)
+        {
+            Owner = owner
+        };
+        // 关闭子窗口后把前台交还主界面，避免主窗口被其他程序压到后面
+        replay.Closed += (_, _) => owner?.Activate();
+        replay.Show();
+    }
 }

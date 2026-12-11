@@ -5,7 +5,11 @@
     "notes": [
       "Fix a serial port disconnecting by itself: hot-plug watching is now limited to the serial-port device class, so plugging in a USB drive, keyboard or other unrelated device no longer rebuilds the handle of a connected port; frame errors and receive-buffer overflows now log a throttled warning instead of dropping the connection",
       "Fix a serial port staying disconnected after a fast unplug and replug: when a stale task had left the state at connecting, the forced reconnect now resets it before reconnecting instead of silently skipping the reconnect",
-      "The serial page send box now has a line ending option: choose none, LF, CR or CRLF to append after a send, defaulting to CRLF; it applies to both text and HEX modes, and the log records the bytes actually written"
+      "The serial page send box now has a line ending option: choose none, LF, CR or CRLF to append after a send, defaulting to CRLF; it applies to both text and HEX modes, and the log records the bytes actually written",
+      "File Rules now has Import & Replay: pick a CSV, TXT, HEX or JSONL recording and import it instantly into the current port or the log and chart while keeping the recorded timestamps; imported records always display their decoded text regardless of the log HEX switch, Current Port also feeds the RX lines to the chart, and recordings still being written by another process are read in shared mode",
+      "Fix chart values being averaged: the time axis averaged the reports that fell into the same scale interval, so the curve showed values that were never reported (power 0.35 and 141 became about 70); every report is now plotted at its own value",
+      "The chart page gains Separate Axes: when checked, a series whose magnitude is an order of magnitude smaller gets its own Y axis on the right, so a small current is no longer flattened against the bottom by voltage and power; the rest stay on the left axis in their true proportions, and unchecking returns every series to the left axis",
+      "Chart curves keep their smooth spline and show a small dot at every report; the crosshair snaps to the nearest real report, so the tooltip never shows an interpolated value between two points"
     ]
   },
   {

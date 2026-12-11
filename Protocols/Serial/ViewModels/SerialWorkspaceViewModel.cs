@@ -324,6 +324,7 @@ public class SerialWorkspaceViewModel : ViewModelBase
     public SerialWorkspaceViewModel()
     {
         AppPaths.EnsureDirectories();
+        RuleEditor.Workspace = this;
         _workspaceState = WorkspaceState.Load();
 
         LogService.Current.Debug("Serial", "Init", "SerialWorkspaceViewModel 已创建");
@@ -824,6 +825,41 @@ public class SerialWorkspaceViewModel : ViewModelBase
     public void FeedRx(string actualHex, string actualText,
                        Dictionary<string, double?> parsedValues)
         => _expectationRunner.Feed(actualHex, actualText, parsedValues);
+
+    /// <summary>
+    /// 回放驱动：目标为当前串口时，把一条记录按发送写出。
+    /// 走回放专用发送事件，日志显示解码后的文本而不是 HEX 原文。
+    /// </summary>
+    public void ReplaySubmitTx(string hex)
+        => ReplayTxRequested?.Invoke(hex);
+
+    /// <summary>回放驱动：请求把一条 HEX 记录写出到当前串口</summary>
+    public event Action<string>? ReplayTxRequested;
+
+    /// <summary>回放驱动：目标为只喂界面时，TX 行只写入日志，不碰串口</summary>
+    public void ReplayAppendTx(DateTime time, byte[] bytes)
+    {
+        if (_device is null || bytes.Length == 0)
+            return;
+
+        var chunk = new SerialRawChunk { Time = time, Bytes = bytes };
+        _device.LogEntries.Add(new LogEntry
+        {
+            Time = time,
+            IsTx = true,
+            IsReplay = true,
+            Text = chunk.Text,
+            HexText = chunk.Hex,
+            Bytes = bytes
+        });
+    }
+
+    /// <summary>回放驱动：RX 行交给接收链路（图表 / 规则解析）</summary>
+    public event Action<DateTime, byte[], bool>? ReplayRxRequested;
+
+    /// <summary>请求把一条回放记录注入为 RX；logEntry 为 false 时只喂图表不写日志</summary>
+    public void ReplayRx(DateTime time, byte[] bytes, bool logEntry = true)
+        => ReplayRxRequested?.Invoke(time, bytes, logEntry);
 
     /// <summary>断言结束：向当前设备日志追加结果行，并把状态写入设备缓存</summary>
     private void OnExpectationResolved(IExpectationTarget item, string tag)

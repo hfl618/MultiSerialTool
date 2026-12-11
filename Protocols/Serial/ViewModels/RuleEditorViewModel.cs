@@ -133,6 +133,12 @@ public class RuleEditorViewModel : ViewModelBase
 
     private SerialDeviceInfo? _currentDevice;
 
+    /// <summary>当前选中设备（回放窗口据此定位端口）</summary>
+    public SerialDeviceInfo? CurrentDevice => _currentDevice;
+
+    /// <summary>所属工作区，由工作区构造时注入，用于打开回放窗口</summary>
+    internal SerialWorkspaceViewModel? Workspace { get; set; }
+
     private FileExportRule? _fileRule;
 
     private bool _realtimeEnabled;

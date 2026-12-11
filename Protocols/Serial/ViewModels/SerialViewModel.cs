@@ -115,6 +115,8 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         RefreshCommand = new RelayCommand(() => _ = RefreshPortsAsync());
 
         _workspace.TxSubmitted += OnTxSubmitted;
+        _workspace.ReplayTxRequested += OnReplayTxRequested;
+        _workspace.ReplayRxRequested += OnReplayRxRequested;
         _workspace.FieldRequested += OnFieldRequested;
         _workspace.RecordSaveRequested += OnRecordSaveRequested;
         TestCommandRelay.Current.CommandRequested += OnTestCommandRequested;
@@ -562,6 +564,104 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     }
 
     /// <summary>
+    /// 回放注入：把一条记录当作 RX 单元送入接收链路（日志、图表、规则解析）。
+    /// 不经过实时归组器——回放是瞬间完成的，空闲封组会把整份文件并成一组。
+    /// </summary>
+    private void OnReplayRxRequested(DateTime time, byte[] bytes, bool logEntry)
+    {
+        if (_selectedDevice is null || bytes.Length == 0)
+            return;
+
+        var device = _selectedDevice;
+        var part = new SerialRawChunk { Time = time, Bytes = bytes, Kind = RxUnitKind.Raw };
+        if (logEntry)
+        {
+            device.LogEntries.Add(new LogEntry
+            {
+                Time = time,
+                IsTx = false,
+                IsReplay = true,
+                Text = part.Text,
+                HexText = part.Hex,
+                Bytes = bytes
+            });
+        }
+
+        var group = new ReportGroup { Time = time };
+        group.Add(part);
+        PublishGroup(device, group);
+    }
+
+    /// <summary>
+    /// 回放驱动：把一条记录写出到当前串口。与普通发送不同，
+    /// 日志的 ASCII 视图显示解码后的文本，HEX 视图仍保留原始字节。
+    /// </summary>
+    private void OnReplayTxRequested(string hex)
+    {
+        if (_selectedDevice is null)
+            return;
+
+        var device = _selectedDevice;
+        byte[] bytes;
+        string normalized;
+        try
+        {
+            normalized = FrameMatcher.NormalizeHex(hex);
+            bytes = Crc16.HexToBytes(normalized);
+        }
+        catch (Exception ex)
+        {
+            LogService.Current.Error("Replay", $"回放帧无效：{ex.Message}");
+            return;
+        }
+
+        if (bytes.Length == 0)
+            return;
+
+        var chunk = new SerialRawChunk { Bytes = bytes };
+        device.LogEntries.Add(new LogEntry
+        {
+            Time = DateTime.Now,
+            IsTx = true,
+            IsReplay = true,
+            Text = chunk.Text,
+            HexText = chunk.Hex,
+            Bytes = bytes
+        });
+
+        if (!_connections.TryGetValue(device.Name, out var connection))
+        {
+            string msg = $"{device.Name} 未连接，无法发送，请先建立连接";
+            LogService.Current.Warn("Serial", msg);
+            ShowError(msg, Loc.T("发送失败"));
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                connection.WriteBytes(bytes);
+            }
+            catch (Exception ex)
+            {
+                LogService.Current.Error("Serial", $"{device.Name} 发送失败：{ex.Message}");
+                DispatchToUi(() => ShowError(ex.Message, Loc.T("发送失败")));
+                return;
+            }
+
+            var time = DateTime.Now;
+            DispatchToUi(() =>
+            {
+                RealtimeFileRecorder.Current.Write(device, isTx: true, time,
+                    chunk.Hex, chunk.Text);
+                TestSessionService.Current.Record(device, isTx: true, time,
+                    chunk.Hex, chunk.Text);
+            });
+        });
+    }
+
+    /// <summary>
     /// 一次上报归组完成：归组结果入图表历史，然后交给规则执行引擎做字段解析与自动应答。
     /// </summary>
     private void OnGroupCompleted(
@@ -570,6 +670,15 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         if (version != device.ConnectVersion)
             return;
 
+        PublishGroup(device, group);
+    }
+
+    /// <summary>
+    /// 一组 RX 数据入库：图表历史、规则解析、学习应答与断言都从这里进入。
+    /// 未连接（没有引擎）时只保留图表记录。
+    /// </summary>
+    private void PublishGroup(SerialDeviceInfo device, ReportGroup group)
+    {
         device.LogGroups.Add(group);
 
         if (!_engines.TryGetValue(device.Name, out var engine))

@@ -80,8 +80,14 @@ public partial class MainWindow : Window
             return;
         }
 
-        _scopeWindow = new ScopeDemoWindow();
-        _scopeWindow.Closed += (_, _) => _scopeWindow = null;
-        _scopeWindow.Show();
+        var scope = new ScopeDemoWindow { Owner = this };
+        scope.Closed += (_, _) =>
+        {
+            _scopeWindow = null;
+            // 关闭子窗口后把前台交还主界面，避免主窗口被其他程序压到后面
+            Activate();
+        };
+        _scopeWindow = scope;
+        scope.Show();
     }
 }

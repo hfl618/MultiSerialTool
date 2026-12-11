@@ -24,6 +24,16 @@ public class LogEntry
     public byte[]? Bytes { get; set; }
 
     /// <summary>
+    /// 是否由记录文件回放导入。导入数据固定显示解码后的文本，
+    /// 不随全局 HEX 开关切换；实时收发仍按 HEX 开关显示。
+    /// </summary>
+    public bool IsReplay { get; set; }
+
+    /// <summary>按全局 HEX 开关取显示内容；回放导入的数据固定返回文本。</summary>
+    public string DisplayContent(bool hex)
+        => hex && !IsReplay && HexText is not null ? HexText : Text;
+
+    /// <summary>
     /// 显示用前缀，TX 显示“TX”，RX 显示“RX”。
     /// </summary>
     public string Prefix => IsTx ? "TX" : "RX";

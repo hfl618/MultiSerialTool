@@ -211,6 +211,10 @@
                                                 <DataTrigger Binding="{Binding HexText}" Value="{x:Null}">
                                                     <Setter Property="Visibility" Value="Collapsed"/>
                                                 </DataTrigger>
+                                                <!-- 导入的数据固定显示文本，不随 HEX 开关变回十六进制 -->
+                                                <DataTrigger Binding="{Binding IsReplay}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </find:HighlightTextBlock.Style>
@@ -230,6 +234,10 @@
                                                     <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                                 <DataTrigger Binding="{Binding HexText}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                                <!-- 导入的数据固定显示文本，不受 HEX 开关影响 -->
+                                                <DataTrigger Binding="{Binding IsReplay}" Value="True">
                                                     <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                             </Style.Triggers>

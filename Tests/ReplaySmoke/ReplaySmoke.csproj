@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>ReplaySmoke</AssemblyName>
+    <!-- 主程序正在运行时 bin 被占用，可传 -p:MainOutputDir=..\..\buildcheck\ 换目录验证 -->
+    <MainOutputDir Condition="'$(MainOutputDir)' == ''">..\..\bin\Debug\net9.0-windows\</MainOutputDir>
+    <OutputPath>$(MainOutputDir)</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="MultiSerialTool-hfl">
+      <HintPath>$(MainOutputDir)MultiSerialTool-hfl.dll</HintPath>
+    </Reference>
+    <!-- ChartView 使用 DevExpress 控件，主题程序集需显式进入 deps 才能被 ThemeManager 反射加载 -->
+    <Reference Include="DevExpress.Xpf.Themes.Office2019Colorful.v24.2">
+      <HintPath>$(MainOutputDir)DevExpress.Xpf.Themes.Office2019Colorful.v24.2.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <!-- 语言包与窗口图标按 pack URI 从入口程序集读取，冒烟程序需要自带一份 -->
+  <ItemGroup>
+    <Resource Include="..\..\Assets\Languages\*.json"
+              Link="Assets\Languages\%(Filename)%(Extension)" />
+    <Resource Include="..\..\Assets\Icons\app.ico"
+              Link="Assets\Icons\app.ico" />
+    <Resource Include="..\..\Assets\Icons\*.svg"
+              Link="Assets\Icons\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

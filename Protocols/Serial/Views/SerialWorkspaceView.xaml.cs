@@ -183,7 +183,7 @@ namespace MultiSerialTool.Protocols.Serial
             };
             doc.Blocks.Add(paragraph);
 
-            string content = hex && entry.HexText is not null ? entry.HexText : entry.Text;
+            string content = entry.DisplayContent(hex);
             string prefix = $"[{entry.Time:yyyy-MM-dd HH:mm:ss}] {entry.Prefix} ";
 
             var ranges = FindMatcher.FindRanges(content, query, mode, matchCase);
@@ -226,7 +226,7 @@ namespace MultiSerialTool.Protocols.Serial
         /// <summary>单条日志的纯文本形式，与复制内容格式一致</summary>
         private static void AppendEntryText(System.Text.StringBuilder sb, LogEntry entry, bool hex)
         {
-            var content = hex && entry.HexText is not null ? entry.HexText : entry.Text;
+            var content = entry.DisplayContent(hex);
             sb.Append('[').Append(entry.Time.ToString("yyyy-MM-dd HH:mm:ss"))
               .Append("] ").Append(entry.Prefix).Append(' ').AppendLine(content);
         }
@@ -523,9 +523,7 @@ namespace MultiSerialTool.Protocols.Serial
             if (item is not LogEntry entry)
                 return item?.ToString() ?? string.Empty;
 
-            return workspace.IsHexDisplay && entry.HexText is not null
-                ? entry.HexText
-                : entry.Text;
+            return entry.DisplayContent(workspace.IsHexDisplay);
         }
 
         /// <summary>命中定位：列表模式选中并滚动；纯文本模式滚动到对应行</summary>

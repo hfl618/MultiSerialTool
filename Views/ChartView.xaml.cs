@@ -214,6 +214,7 @@ namespace MultiSerialTool.Views
                     _recordTable.Columns.Add(fb.Column, typeof(double));
             }
             runtime.AnchorRegex = rules.Count > 0 ? rules[0].ValueRegex : null;
+            ApplyAxes(runtime);
 
             ChartTabs.Items.Add(new DXTabItem { Header = tabName, Content = chart });
             return runtime;
@@ -295,6 +296,7 @@ namespace MultiSerialTool.Views
 
                     runtime.AnchorRegex = runtime.Fields.Count > 0
                         ? runtime.Fields[0].ValueRegex : null;
+                    ApplyAxes(runtime);
                 }
 
                 // 重新绑定让 DataGrid 为运行时新增的列生成视图列（AutoGenerateColumns
@@ -555,7 +557,7 @@ namespace MultiSerialTool.Views
             return new Regex(pattern, RegexOptions.Compiled);
         }
 
-        // 构建空图表：时间横轴可见，每个字段一条无点的平滑曲线
+        // 构建空图表：时间横轴可见，每个字段一条平滑曲线
         private (ChartControl chart, List<SplineSeries2D> series)
             BuildEmptyChart(List<FieldRule> rules)
         {
@@ -571,6 +573,12 @@ namespace MultiSerialTool.Views
             {
                 DockTarget = chart,
                 Margin = new Thickness(6, 2, 6, 2)
+            };
+
+            // 十字光标吸附到最近的真实上报点：无数据的时刻不显示坐标值，只给出最近一条上报的原始值
+            chart.CrosshairOptions = new CrosshairOptions
+            {
+                SnapMode = CrosshairSnapMode.NearestArgument
             };
 
             var diagram = new XYDiagram2D();
@@ -616,15 +624,126 @@ namespace MultiSerialTool.Views
             return (chart, list);
         }
 
-        // 按统一调色板与样式创建一条曲线，颜色按索引循环，供新建与追加复用
+        // 按统一调色板与样式创建一条曲线：样条平滑只改善观感，真实取值仍以数据点为准
+        //（提示框与十字光标只读上报点，不显示两点之间的插值）。
         private SplineSeries2D CreateSeries(string legend, int colorIndex) => new()
         {
             DisplayName = legend,
-            MarkerVisible = false,
+            MarkerVisible = true,
+            MarkerSize = 3,
             ToolTipPointPattern = "{}{A:HH:mm:ss}  {S}: {V:0.00}",
             Brush = new SolidColorBrush(SeriesPalette[colorIndex % SeriesPalette.Length]),
             LineStyle = new LineStyle { Thickness = 2 }
         };
+
+        // 数据量级相差 10 倍以上才给曲线单独开轴：同量级的曲线留在主轴按真实比例画，
+        // 否则每条曲线都被拉满同一高度，形状相近的曲线（如电流与功率）会完全叠在一起。
+        private void RefreshAxes(TabRuntime tab)
+        {
+            if (tab.Chart?.Diagram is not XYDiagram2D)
+            {
+                return;
+            }
+
+            int desired = ChkAutoRange.IsChecked == true ? ChoosePromoted(tab) : -1;
+            if (desired == tab.PromotedIndex)
+            {
+                return;
+            }
+
+            ApplyAxes(tab);
+        }
+
+        // 选出量级明显更小、最需要独立量程的那一条曲线；没有则返回 -1。
+        // 用绝对值量级而不是波动幅度判断：电压 275 上下抖 0.6V 无需分轴，电流 0.5A 才是被压扁的。
+        private static int ChoosePromoted(TabRuntime tab)
+        {
+            double maxMagnitude = 0;
+            foreach (var field in tab.Fields)
+            {
+                if (field.HasData)
+                    maxMagnitude = Math.Max(maxMagnitude, field.AbsMax);
+            }
+
+            if (maxMagnitude <= 0)
+            {
+                return -1;
+            }
+
+            int best = -1;
+            double bestAbs = double.MaxValue;
+            for (int i = 0; i < tab.Fields.Count; i++)
+            {
+                var field = tab.Fields[i];
+                if (!field.HasData)
+                    continue;
+
+                // 已提升的曲线用更宽的保留阈值，避免量级刚过线时在两条轴之间来回跳
+                double factor = i == tab.PromotedIndex ? 5 : 10;
+                if (field.AbsMax * factor > maxMagnitude)
+                    continue;
+                if (field.AbsMax < bestAbs)
+                {
+                    best = i;
+                    bestAbs = field.AbsMax;
+                }
+            }
+
+            return best;
+        }
+
+        // "独立量程"开关：勾选时把量级最小的那条曲线挂到右侧独立 Y 轴，
+        // 避免电流这类小数值被电压/功率的大量程压成贴底直线；取消则全部回到左侧主轴。
+        // 轴对象按字段缓存复用，切换开关只改变显隐与归属，不重建轴集合。
+        private void ApplyAxes(TabRuntime tab)
+        {
+            if (tab.Chart?.Diagram is not XYDiagram2D diagram || diagram.AxisY is null)
+            {
+                return;
+            }
+
+            tab.PromotedIndex = ChkAutoRange.IsChecked == true ? ChoosePromoted(tab) : -1;
+
+            for (int i = 0; i < tab.Fields.Count; i++)
+            {
+                var field = tab.Fields[i];
+                if (i != tab.PromotedIndex)
+                {
+                    if (field.Axis is not null)
+                        field.Axis.Visible = false;
+                    field.Series.AxisY = diagram.AxisY;
+                    continue;
+                }
+
+                if (field.Axis is null)
+                {
+                    field.Axis = new SecondaryAxisY2D
+                    {
+                        Alignment = AxisAlignment.Far,
+                        Brush = field.Series.Brush,
+                        GridLinesVisible = false,
+                        Title = new AxisTitle
+                        {
+                            Content = field.Legend,
+                            Foreground = field.Series.Brush
+                        }
+                    };
+                    diagram.SecondaryAxesY.Add(field.Axis);
+                }
+
+                field.Axis.Visible = true;
+                field.Series.AxisY = field.Axis;
+            }
+        }
+
+        private void ChkAutoRange_EditValueChanged(
+            object sender, DevExpress.Xpf.Editors.EditValueChangedEventArgs e)
+        {
+            foreach (var tab in _tabs)
+            {
+                ApplyAxes(tab);
+            }
+        }
 
         // ===== 实时数据订阅 =====
         private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
@@ -685,7 +804,14 @@ namespace MultiSerialTool.Views
             foreach (var tab in _tabs)
             {
                 foreach (var f in tab.Fields)
+                {
                     f.Series.Points.Clear();
+                    f.HasData = false;
+                    f.Min = double.MaxValue;
+                    f.Max = double.MinValue;
+                }
+
+                ApplyAxes(tab);
             }
 
             if (_recordTable is not null && _recordTable.Rows.Count > 0)
@@ -849,13 +975,18 @@ namespace MultiSerialTool.Views
 
                 foreach (var (column, value) in MatchValues(tab.AnchorRegex, fields, group.CombinedText))
                 {
-                    tab.Fields.First(f => f.Column == column)
-                        .Series.Points.Add(new SeriesPoint(group.Time, value));
+                    var field = tab.Fields.First(f => f.Column == column);
+                    field.Series.Points.Add(new SeriesPoint(group.Time, value));
+                    field.HasData = true;
+                    field.Min = Math.Min(field.Min, value);
+                    field.Max = Math.Max(field.Max, value);
 
                     row ??= _recordTable.NewRow();
                     row["时间"] = group.Time;
                     row[column] = value;
                 }
+
+                RefreshAxes(tab);
             }
 
             // 至少有一个字段命中才新增记录行，保证同一组数据的各字段落在同一行
@@ -985,6 +1116,8 @@ namespace MultiSerialTool.Views
             public Regex? AnchorRegex { get; set; }
             public ChartControl? Chart { get; set; }
             public List<FieldBinding> Fields { get; } = new();
+            // 当前挂独立轴的字段下标，-1 表示全部共用主轴
+            public int PromotedIndex { get; set; } = -1;
         }
 
         // 单个字段运行时绑定
@@ -994,6 +1127,13 @@ namespace MultiSerialTool.Views
             public string Column { get; set; } = string.Empty;
             public Regex ValueRegex { get; set; } = RegexValue();
             public SplineSeries2D Series { get; set; } = null!;
+            // 独立量程时该曲线使用的右侧纵轴，取消独立量程后保留并隐藏以便再次勾选
+            public SecondaryAxisY2D? Axis { get; set; }
+            // 已收到数据的最小/最大值，用于判断哪条曲线量级明显更小
+            public bool HasData { get; set; }
+            public double Min { get; set; } = double.MaxValue;
+            public double Max { get; set; } = double.MinValue;
+            public double AbsMax => !HasData ? 0 : Math.Max(Math.Abs(Min), Math.Abs(Max));
         }
 
         private static Regex RegexValue() => new(".*");

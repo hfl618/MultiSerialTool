@@ -1,0 +1,337 @@
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using MultiSerialTool.Models.Localization;
+using MultiSerialTool.Protocols.Serial;
+using MultiSerialTool.Views;
+
+namespace ReplaySmoke;
+
+/// <summary>
+/// 导入回放端到端冒烟：创建真实 SerialViewModel 与 ReplayWindow，
+/// 加载 CSV 后按「只喂界面」回放，检查日志方向、字节与图表归组。
+/// </summary>
+internal static class Program
+{
+    private static int _pass;
+    private static int _fail;
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        string? realFile = args.Length > 0 ? args[0] : null;
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            try
+            {
+                await RunAsync(realFile);
+            }
+            catch (Exception ex)
+            {
+                Check("冒烟过程无异常", false, ex.ToString());
+            }
+            finally
+            {
+                app.Shutdown();
+            }
+        }));
+
+        app.Run();
+        Console.WriteLine($"=== 结果：{_pass} 通过 / {_fail} 失败 ===");
+        return _fail == 0 ? 0 : 1;
+    }
+
+    private static async Task RunAsync(string? realFile)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "replaysmoke_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+
+        string csv = Path.Combine(root, "sample.csv");
+        File.WriteAllText(csv,
+            "时间,方向,HEX,ASCII\r\n" +
+            "2026-12-11 10:00:00.000,TX,41 54,\r\n" +
+            "2026-12-11 10:00:00.300,RX,01 02,\r\n" +
+            "2026-12-11 10:00:01.000,TX,43 4D 44,\r\n",
+            new UTF8Encoding(true));
+
+        SerialViewModel? serial = null;
+        ReplayWindow? window = null;
+
+        try
+        {
+            Console.WriteLine("=== 导入回放端到端冒烟 ===");
+
+            serial = new SerialViewModel();
+            var workspace = (SerialWorkspaceViewModel)serial.Workspace!;
+
+            var device = new SerialDeviceInfo
+            {
+                Name = "COM-SMOKE",
+                FullName = "Smoke Device (COM-SMOKE)"
+            };
+            serial.Devices.Add(device);
+            serial.SelectedDevice = device;
+
+            Check("工作区已切到冒烟设备", ReferenceEquals(workspace.Device, device));
+
+            window = new ReplayWindow(workspace, device);
+            Check("回放窗口创建且标题本地化", window.Title == Loc.T("导入回放"), window.Title);
+
+            // 走窗口真实的加载路径
+            var load = typeof(ReplayWindow).GetMethod(
+                "LoadFileAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            await (Task)load.Invoke(window, new object[] { csv })!;
+
+            var info = (TextBlock)window.FindName("FileInfoText")!;
+            string expectedInfo = Loc.T("共 {0} 行，时长 {1}", 3, "00:00:01");
+            Check("文件信息已按本地化格式填充", info.Text == expectedInfo, info.Text);
+
+            // 目标：只喂界面
+            var target = (ComboBox)window.FindName("TargetBox")!;
+            target.SelectedIndex = 1;
+
+            var status = (TextBlock)window.FindName("StatusText")!;
+            var start = typeof(ReplayWindow).GetMethod(
+                "Start_Click", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+            var clock = Stopwatch.StartNew();
+            start.Invoke(window, new object?[] { window, new RoutedEventArgs() });
+
+            var deadline = DateTime.Now.AddSeconds(5);
+            while (DateTime.Now < deadline)
+            {
+                await Task.Delay(50);
+                if (status.Text == Loc.T("导入完成"))
+                    break;
+            }
+
+            clock.Stop();
+
+            Check("导入完成", status.Text == Loc.T("导入完成"), status.Text);
+            Check("一次性导入，不等待原始间隔（<0.8s）",
+                  clock.Elapsed < TimeSpan.FromMilliseconds(800), clock.Elapsed.ToString());
+
+            Check("日志行数 3", device.LogEntries.Count == 3, $"count={device.LogEntries.Count}");
+            Check("方向 TX/RX/TX",
+                  device.LogEntries.Count == 3
+                  && device.LogEntries[0].IsTx
+                  && !device.LogEntries[1].IsTx
+                  && device.LogEntries[2].IsTx);
+            Check("日志保留记录中的原始时间",
+                  device.LogEntries.Count == 3
+                  && device.LogEntries[0].Time == new DateTime(2026, 12, 11, 10, 0, 0)
+                  && device.LogEntries[1].Time == new DateTime(2026, 12, 11, 10, 0, 0, 300)
+                  && device.LogEntries[2].Time == new DateTime(2026, 12, 11, 10, 0, 1),
+                  device.LogEntries.Count == 3
+                      ? $"{device.LogEntries[0].Time:HH:mm:ss.fff} / " +
+                        $"{device.LogEntries[1].Time:HH:mm:ss.fff} / " +
+                        $"{device.LogEntries[2].Time:HH:mm:ss.fff}"
+                      : null);
+            Check("RX 字节 01 02",
+                  device.LogEntries.Count == 3
+                  && device.LogEntries[1].Bytes is { Length: 2 } rx
+                  && rx[0] == 0x01 && rx[1] == 0x02);
+            Check("RX 已注入图表归组", device.LogGroups.Count == 1,
+                  $"groups={device.LogGroups.Count}");
+            Check("TX 日志显示解码文本而非 HEX 串",
+                  device.LogEntries.Count == 3
+                  && device.LogEntries[0].Text == "AT"
+                  && device.LogEntries[2].Text == "CMD",
+                  $"{device.LogEntries[0].Text} / {device.LogEntries[2].Text}");
+            Check("导入条目带回放标记且 HEX 开关下仍显示文本",
+                  device.LogEntries.All(e => e.IsReplay)
+                  && device.LogEntries[0].DisplayContent(true) == "AT"
+                  && device.LogEntries[2].DisplayContent(true) == "CMD",
+                  device.LogEntries.Count > 0
+                      ? device.LogEntries[0].DisplayContent(true)
+                      : null);
+
+            // 实时条目仍跟随 HEX 开关
+            var liveEntry = new MultiSerialTool.Shared.LogEntry
+            {
+                Text = "AT",
+                HexText = "41 54",
+                Bytes = new byte[] { 0x41, 0x54 }
+            };
+            Check("实时条目仍跟随 HEX 开关",
+                  liveEntry.DisplayContent(true) == "41 54"
+                  && liveEntry.DisplayContent(false) == "AT");
+
+            // 用户格式：TXT 正文是十六进制文本，导入后日志应显示解码后的文本
+            string txtHex = Path.Combine(root, "hextext.txt");
+            File.WriteAllText(txtHex,
+                "[2026-12-11 12:53:20] TX 32 30 32 36 2D 31 32 2D 31 30 20 31 31 3A 33 30 3A 32 37 " +
+                "20 20 56 6F 6C 74 61 67 65 20 3D 20 32 37 34 2E 39 35\r\n",
+                new UTF8Encoding(true));
+
+            int beforeHexTxt = device.LogEntries.Count;
+            await (Task)load.Invoke(window, new object[] { txtHex })!;
+            start.Invoke(window, new object?[] { window, new RoutedEventArgs() });
+
+            Check("TXT HEX 正文导入为可读文本",
+                  device.LogEntries.Count == beforeHexTxt + 1
+                  && device.LogEntries[^1].IsTx
+                  && device.LogEntries[^1].DisplayContent(true)
+                      .StartsWith("2026-12-10 11:30:27", StringComparison.Ordinal),
+                  device.LogEntries.Count > 0
+                      ? device.LogEntries[^1].DisplayContent(true)
+                      : null);
+
+            // 图表解析：导入的 RX 数据应按图表规则生成曲线点
+            string chartTxt = Path.Combine(root, "chart.txt");
+            File.WriteAllText(chartTxt,
+                "[2026-12-11 10:00:00.000] RX Voltage = 274.95, Current = 0.53, Power = 141.22\r\n" +
+                "[2026-12-11 10:00:01.000] RX Voltage = 275.10, Current = 0.54, Power = 141.50\r\n",
+                new UTF8Encoding(true));
+
+            var chartView = new ChartView { DataContext = workspace };
+            var paste = (TextBox)chartView.FindName("PasteBox")!;
+            paste.Text = "Voltage = {%.2f}, Current = {%.2f}, Power = {%.2f}\r\n";
+            var rebuild = typeof(ChartView).GetMethod(
+                "RebuildRules", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            rebuild.Invoke(chartView, null);
+
+            await (Task)load.Invoke(window, new object[] { chartTxt })!;
+            start.Invoke(window, new object?[] { window, new RoutedEventArgs() });
+
+            Check("图表解析导入的 RX 数据（2 行 × 3 字段）",
+                  GetChartPointCount(chartView) == 6,
+                  $"points={GetChartPointCount(chartView)}");
+
+            // 串口模式用的注入方式：只喂图表、不重复写日志
+            int beforeGroupOnly = device.LogGroups.Count;
+            int beforeLogOnly = device.LogEntries.Count;
+            workspace.ReplayRx(new DateTime(2026, 12, 11, 10, 0, 2),
+                Encoding.UTF8.GetBytes("Voltage = 300.00, Current = 0.60, Power = 150.00"),
+                logEntry: false);
+            Check("图表注入可只喂图表不写日志",
+                  device.LogGroups.Count == beforeGroupOnly + 1
+                  && device.LogEntries.Count == beforeLogOnly
+                  && GetChartPointCount(chartView) == 9,
+                  $"groups={device.LogGroups.Count - beforeGroupOnly} " +
+                  $"log={device.LogEntries.Count - beforeLogOnly} " +
+                  $"points={GetChartPointCount(chartView)}");
+
+            // 大批量：贴近真实 3379 行、跨度近 16 小时的 TXT 记录
+            string big = Path.Combine(root, "big.txt");
+            var builder = new StringBuilder();
+            DateTime begin = new(2026, 12, 11, 10, 0, 0);
+            for (var i = 0; i < 3379; i++)
+            {
+                DateTime stamp = begin.AddSeconds(i * 17);
+                builder.Append('[')
+                       .Append(stamp.ToString("yyyy-MM-dd HH:mm:ss.fff"))
+                       .Append("] ")
+                       .Append(i % 2 == 0 ? "TX" : "RX")
+                       .Append(" line ")
+                       .Append(i)
+                       .Append("\r\n");
+            }
+            File.WriteAllText(big, builder.ToString(), new UTF8Encoding(true));
+
+            await (Task)load.Invoke(window, new object[] { big })!;
+            Check("大批量文件识别行数", info.Text.Contains("3379"), info.Text);
+
+            int beforeLog = device.LogEntries.Count;
+            int beforeGroups = device.LogGroups.Count;
+
+            var bigClock = Stopwatch.StartNew();
+            start.Invoke(window, new object?[] { window, new RoutedEventArgs() });
+
+            var bigDeadline = DateTime.Now.AddSeconds(10);
+            while (DateTime.Now < bigDeadline)
+            {
+                await Task.Delay(50);
+                if (status.Text == Loc.T("导入完成"))
+                    break;
+            }
+
+            bigClock.Stop();
+
+            Check("3379 行一次性导入（<5s）",
+                  status.Text == Loc.T("导入完成")
+                  && bigClock.Elapsed < TimeSpan.FromSeconds(5),
+                  $"{status.Text} {bigClock.Elapsed}");
+            Check("大批量日志行数 +3379",
+                  device.LogEntries.Count - beforeLog == 3379,
+                  $"delta={device.LogEntries.Count - beforeLog}");
+            Check("大批量 RX 归组 +1689",
+                  device.LogGroups.Count - beforeGroups == 1689,
+                  $"delta={device.LogGroups.Count - beforeGroups}");
+
+            // 可选：直接导入真实记录文件
+            if (realFile is not null)
+            {
+                await (Task)load.Invoke(window, new object[] { realFile })!;
+                Console.WriteLine($"真实文件信息：{info.Text}");
+
+                int beforeReal = device.LogEntries.Count;
+                var realClock = Stopwatch.StartNew();
+                start.Invoke(window, new object?[] { window, new RoutedEventArgs() });
+
+                var realDeadline = DateTime.Now.AddSeconds(15);
+                while (DateTime.Now < realDeadline)
+                {
+                    await Task.Delay(50);
+                    if (status.Text == Loc.T("导入完成"))
+                        break;
+                }
+
+                realClock.Stop();
+                Check("真实文件导入完成（<10s）",
+                      status.Text == Loc.T("导入完成")
+                      && realClock.Elapsed < TimeSpan.FromSeconds(10),
+                      $"{status.Text} {realClock.Elapsed}");
+                Check("真实文件导入了数据",
+                      device.LogEntries.Count - beforeReal > 0,
+                      $"delta={device.LogEntries.Count - beforeReal}");
+
+                var realTx = device.LogEntries.Skip(beforeReal)
+                    .FirstOrDefault(e => e.IsTx);
+                Check("真实文件 TX 文本导入",
+                      realTx is not null && realTx.DisplayContent(true) == "AT+CGSN",
+                      realTx?.DisplayContent(true));
+            }
+        }
+        finally
+        {
+            window?.Close();
+            serial?.Dispose();
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    private static void Check(string name, bool ok, string? detail = null)
+    {
+        Console.WriteLine($"[{(ok ? "PASS" : "FAIL")}] {name}  {detail}");
+        if (ok) _pass++; else _fail++;
+    }
+
+    /// <summary>反射读取图表所有页签的曲线点总数（私有运行时结构，仅冒烟使用）</summary>
+    private static int GetChartPointCount(ChartView view)
+    {
+        var tabsField = typeof(ChartView).GetField(
+            "_tabs", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var tabs = (System.Collections.IEnumerable)tabsField.GetValue(view)!;
+
+        int total = 0;
+        foreach (var tab in tabs)
+        {
+            var fields = (System.Collections.IEnumerable)tab!.GetType()
+                .GetProperty("Fields")!.GetValue(tab)!;
+            foreach (var field in fields)
+            {
+                var series = field!.GetType().GetProperty("Series")!.GetValue(field)!;
+                var points = series.GetType().GetProperty("Points")!.GetValue(series)!;
+                total += (int)points.GetType().GetProperty("Count")!.GetValue(points)!;
+            }
+        }
+
+        return total;
+    }
+}

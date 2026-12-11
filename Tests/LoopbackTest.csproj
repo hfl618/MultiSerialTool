@@ -21,6 +21,8 @@
     <Compile Remove="FindMatcherTests\**\*.cs" />
     <Compile Remove="ChecksumTests\**\*.cs" />
     <Compile Remove="ParserTests\**\*.cs" />
+    <Compile Remove="ReplayTests\**\*.cs" />
+    <Compile Remove="ReplaySmoke\**\*.cs" />
     <Compile Remove="EdgeCaseTests\**\*.cs" />
     <Compile Remove="EngineTests\**\*.cs" />
     <Compile Remove="ServiceTests\**\*.cs" />

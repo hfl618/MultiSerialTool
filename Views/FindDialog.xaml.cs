@@ -16,6 +16,11 @@ public partial class FindDialog : Window
         DataContext = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
 
         Loaded += OnLoaded;
+
+        // 置顶窗关闭时系统会把下层窗口（可能是别的应用）提到前面，
+        // 先退出置顶层，再把前台交还给宿主，避免主界面被压到后面
+        Closing += (_, _) => Topmost = false;
+        Closed += (_, _) => Owner?.Activate();
     }
 
     /// <summary>打开即聚焦输入框并把光标放到末尾，便于直接键入。</summary>

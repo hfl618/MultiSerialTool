@@ -96,11 +96,16 @@
                     <dxe:TextEdit Grid.Column="0"
                                   Text="{Binding PreviewFilePath, Mode=OneWay}"
                                   IsReadOnly="True"/>
-                    <dx:SimpleButton Grid.Column="1" Margin="6,0,0,0"
-                                     Width="28" Height="28"
-                                     Glyph="{dx:SvgImageSource Uri='/Assets/Icons/history.svg'}"
-                                     ToolTip="{loc:Translate 导出历史}"
-                                     Click="BtnExportHistory_Click"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="6,0,0,0">
+                        <dx:SimpleButton Width="28" Height="28"
+                                         Glyph="{dx:SvgImageSource Uri='/Assets/Icons/history.svg'}"
+                                         ToolTip="{loc:Translate 导出历史}"
+                                         Click="BtnExportHistory_Click"/>
+                        <dx:SimpleButton Width="28" Height="28" Margin="6,0,0,0"
+                                         Glyph="{dx:SvgImageSource Uri='/Assets/Icons/send.svg'}"
+                                         ToolTip="{loc:Translate 导入回放提示}"
+                                         Click="BtnReplay_Click"/>
+                    </StackPanel>
                 </Grid>
             </dxlc:LayoutItem>
 

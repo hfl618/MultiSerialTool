@@ -56,8 +56,10 @@
                 <dxe:CheckEdit x:Name="ChkAppend" Content="{loc:Translate 追加解析}" IsChecked="True"
                                 VerticalAlignment="Center" Margin="8,0,0,0"
                                 ToolTip="{loc:Translate 勾选后解析只增量补充规则，不清空已有数据}"/>
-                <dxe:CheckEdit x:Name="ChkAutoRange" Content="{loc:Translate 自动量程}" IsChecked="True"
-                                VerticalAlignment="Center" Margin="8,0,0,0"/>
+                <dxe:CheckEdit x:Name="ChkAutoRange" Content="{loc:Translate 独立量程}" IsChecked="True"
+                                VerticalAlignment="Center" Margin="8,0,0,0"
+                                ToolTip="{loc:Translate 勾选后量级明显更小的曲线单独用右侧轴，取消后全部共用左侧主轴}"
+                                EditValueChanged="ChkAutoRange_EditValueChanged"/>
 
                 <TextBlock Text="{loc:Translate 时间刻度：}" VerticalAlignment="Center" Margin="12,0,6,0"/>
                 <ComboBox x:Name="ScaleBox" Width="84" SelectedIndex="0"
