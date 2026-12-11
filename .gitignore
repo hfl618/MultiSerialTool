@@ -23,6 +23,8 @@ mono_crash.*
 [Rr]elease/
 [Rr]eleases/
 buildcheck/
+# 冒烟测试备用输出目录：路径拼接异常时会生成 "…buildcheckverify 2" 这类目录
+*buildcheck*/
 
 [Dd]ebug/x64/
 [Dd]ebugPublic/x64/
