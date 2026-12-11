@@ -578,19 +578,15 @@ namespace MultiSerialTool.Views
                 Margin = new Thickness(6, 2, 6, 2)
             };
 
-            // 关闭十字光标：它会按光标位置对曲线做插值，显示的数值与原始上报并不一致。
-            // 查看数值改为悬停数据点圆点，提示框只显示该条上报的时间与原始值。
-            chart.CrosshairEnabled = false;
-            chart.ToolTipOptions = new ToolTipOptions
+            // 十字光标：同一时刻的电压/电流/功率显示在同一个方框里，便于对照。
+            // 它按光标位置沿线取值，两点之间给出的是插值结果，注意区别于原始上报点。
+            chart.CrosshairEnabled = true;
+            chart.CrosshairOptions = new CrosshairOptions
             {
-                ShowForPoints = true,
-                ShowForSeries = false
-            };
-            // 默认是点击才弹出，改为悬停即显示，鼠标移到数据点上就能看到原始值
-            chart.ToolTipController = new ChartToolTipController
-            {
-                OpenMode = ToolTipOpenMode.OnHover,
-                InitialDelay = TimeSpan.Zero
+                SnapMode = CrosshairSnapMode.NearestArgument,
+                ShowCrosshairLabels = true,
+                ShowValueLabels = true,
+                ShowArgumentLabels = true
             };
 
             var diagram = new XYDiagram2D();
@@ -606,16 +602,16 @@ namespace MultiSerialTool.Views
             };
             diagram.AxisY = new AxisY2D();
 
-            // 轴导航：平移只走底部滚动条，关闭鼠标拖拽平移与框选缩放，
-            // 避免悬停查看数据点时把图表拖走；纵轴不参与导航
+            // 轴导航：横轴（时间）支持滚轮缩放、拖拽平移、底部滑块与框选；
+            // 纵轴不参与导航，量程随数据自动调整
             diagram.EnableAxisXNavigation = true;
             diagram.EnableAxisYNavigation = false;
             diagram.NavigationOptions = new NavigationOptions
             {
-                UseMouse = false,
+                UseMouse = true,
                 UseKeyboard = true,
                 UseScrollBars = true,
-                EnableZoomToRectangle = false,
+                EnableZoomToRectangle = true,
                 // X 轴允许放大到原始范围 100 倍查看局部；Y 轴固定 100%，即不缩放
                 AxisXMaxZoomPercent = 10000,
                 AxisYMaxZoomPercent = 100
