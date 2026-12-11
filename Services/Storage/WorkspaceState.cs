@@ -1,3 +1,5 @@
+using MultiSerialTool.Protocols.Serial;
+
 namespace MultiSerialTool.Services.Storage;
 
 /// <summary>
@@ -14,6 +16,9 @@ public class WorkspaceState
 
     /// <summary>HEX 显示开关</summary>
     public bool IsHexDisplay { get; set; } = true;
+
+    /// <summary>发送框追加的行尾：None / LF / CR / CRLF</summary>
+    public NewLineOption NewLineOption { get; set; } = MultiSerialTool.Protocols.Serial.NewLineOption.CRLF;
 
     /// <summary>左侧侧边栏是否展开（默认展开）</summary>
     public bool SidePaneOpen { get; set; } = true;

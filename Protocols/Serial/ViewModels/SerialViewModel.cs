@@ -72,8 +72,11 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     /// <summary>各端口最近一次连接失败时间，用于静默重连退避；按端口名索引</summary>
     private readonly Dictionary<string, DateTime> _lastFailureAt = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>当前去抖周期内是否收到过设备移除事件（WMI EventType=3）</summary>
-    private bool _pendingRemoval;
+    /// <summary>
+    /// 当前去抖周期内收到移除事件的端口名（WMI EventType=3）。
+    /// 只有确实被移除过的端口才允许重建句柄，避免其他设备插拔误伤已连接串口。
+    /// </summary>
+    private readonly HashSet<string> _pendingRemovals = new(StringComparer.OrdinalIgnoreCase);
 
     private SerialDeviceInfo? _selectedDevice;
     /// <summary>当前选中的串口设备，绑定表格 SelectedItem</summary>
@@ -139,23 +142,24 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     }
 
     /// <summary>WMI 回调（后台线程）：封送到 UI 线程，记录事件类型并重置去抖定时器</summary>
-    private void OnDeviceChanged(int eventType)
+    private void OnDeviceChanged(int eventType, string? portName)
     {
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is null)
             return;
 
         if (dispatcher.CheckAccess())
-            ArmDebounce(eventType);
+            ArmDebounce(eventType, portName);
         else
-            dispatcher.BeginInvoke(new Action(() => ArmDebounce(eventType)));
+            dispatcher.BeginInvoke(new Action(() => ArmDebounce(eventType, portName)));
     }
 
-    private void ArmDebounce(int eventType)
+    private void ArmDebounce(int eventType, string? portName)
     {
-        // WMI EventType: 2=设备到达, 3=设备移除；到达由差量刷新处理，这里只需标记移除
-        if (eventType == 3)
-            _pendingRemoval = true;
+        // EventType: 2=设备到达, 3=设备移除；到达由差量刷新处理，这里只需记录移除的端口。
+        // 拿不到端口名（降级监听）时不记录，避免把无关设备变更当成串口拔插。
+        if (eventType == 3 && !string.IsNullOrEmpty(portName))
+            _pendingRemovals.Add(portName);
 
         _debounceTimer.Stop();
         _debounceTimer.Start();
@@ -179,8 +183,8 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     /// </summary>
     private async Task HandleDeviceChangedAsync()
     {
-        bool removalOccurred = _pendingRemoval;
-        _pendingRemoval = false;
+        string[] removedPorts = _pendingRemovals.ToArray();
+        _pendingRemovals.Clear();
 
         var addedDevices = await RefreshPortsAsync();
 
@@ -194,24 +198,26 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         }
 
         // 边缘场景：去抖窗口内完成“拔出又插回”，端口名净变化为零，RefreshPorts 不会
-        // 移除/新增该行，但 USB 重新枚举后旧句柄已失效。对仍在线且本周期发生过移除的
-        // 已连接/连接中设备，强制丢弃旧句柄并按重连规则重新建立连接。
-        if (removalOccurred)
-        {
-            string[] currentPorts = SerialPort.GetPortNames();
-            foreach (var device in Devices.ToList())
-            {
-                if (device.State is not (DeviceState.Connected or DeviceState.Connecting))
-                    continue;
-                if (!currentPorts.Any(p => string.Equals(p, device.Name, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                if (!_reconnectKeys.Contains(ReconnectKey(device)))
-                    continue;
+        // 移除/新增该行，但 USB 重新枚举后旧句柄已失效。只对本周期确实收到移除事件的
+        // 端口丢弃旧句柄重建连接；其他设备（U 盘/键鼠等）的插拔不可能进入 removedPorts。
+        if (removedPorts.Length == 0)
+            return;
 
-                LogService.Current.Info("Serial",
-                    $"{device.Name} 检测到快速拔插，旧句柄已失效，强制重新连接");
-                ForceReconnect(device);
-            }
+        string[] currentPorts = SerialPort.GetPortNames();
+        foreach (var device in Devices.ToList())
+        {
+            if (device.State is not (DeviceState.Connected or DeviceState.Connecting))
+                continue;
+            if (!removedPorts.Contains(device.Name, StringComparer.OrdinalIgnoreCase))
+                continue;
+            if (!currentPorts.Any(p => string.Equals(p, device.Name, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (!_reconnectKeys.Contains(ReconnectKey(device)))
+                continue;
+
+            LogService.Current.Info("Serial",
+                $"{device.Name} 检测到快速拔插，旧句柄已失效，强制重新连接");
+            ForceReconnect(device);
         }
     }
 
@@ -266,6 +272,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
             _connections.Remove(device.Name);
         }
 
+        TestSessionService.Current.Stop(device);
         device.ErrorMessage = null;
         device.State = DeviceState.Disconnected;
 
@@ -282,6 +289,12 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
             }
         }
 
+        // 等待期间切页补连等其他流程可能已重新连上或又发起了连接：保持现状，不重复打开端口
+        if (device.State == DeviceState.Connected || _connectTasks.ContainsKey(device.Name))
+            return;
+
+        // 过期任务退出时不改状态，可能残留 Connecting；先归零，否则 StartConnect 会直接返回
+        device.State = DeviceState.Disconnected;
         StartConnect(device, silent: true);
     }
 

@@ -313,10 +313,21 @@ public sealed class SerialConnection : IDisposable
         }
     }
 
+    /// <summary>线路错误告警上报的限流时间戳（毫秒 TickCount64），避免乱码时刷爆日志</summary>
+    private long _lastErrorLogAt;
+
     private void OnErrorReceived(object sender, SerialErrorReceivedEventArgs e)
     {
-        // 帧错误/奇偶错误通常意味着波特率不匹配或线路故障
-        RaiseFaulted(new IOException($"{_portName} 串口线路错误：{e.EventType}，请检查波特率与接线"));
+        // 帧错误/奇偶错误/接收缓冲溢出只反映线路质量或吞吐，不代表端口句柄失效。
+        // 以前在这里直接判故障断开：偶发一次 Overrun 就会掉线，表现为“串口自己断开”。
+        // 这里改为限流告警，连接保持；真正的拔线由读写抛 IOException 走 Faulted。
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastErrorLogAt) < 2000)
+            return;
+
+        Interlocked.Exchange(ref _lastErrorLogAt, now);
+        LogService.Current.Warn("Serial",
+            $"{_portName} 串口线路错误：{e.EventType}（已忽略，未断开连接），请检查波特率与接线");
     }
 
     private void RaiseFaulted(Exception ex)

@@ -315,18 +315,21 @@ SerialPort.DataReceived（后台线程）
 | 取消连接中 | `CancelConnecting` | `ConnectVersion++`；立即回退 Disconnected |
 | 运行期故障 | `OnConnectionFaulted` | 版本匹配才处理；释放连接、置 Error；若端口仍在系统枚举中才弹窗（物理拔线不弹，等热插拔移除行） |
 
-故障来源：`OnErrorReceived`（帧错误/奇偶错误 → 线路或波特率问题）、`OnDataReceived` 中的异常。`SerialConnection` 内部**所有后台路径都不向外抛异常**，统一通过 `Faulted` 事件上报。
+故障来源：`OnDataReceived` 中的异常（拔线导致句柄失效）。`OnErrorReceived` 只做限流告警——帧错误/奇偶错误/接收缓冲溢出属于线路质量或吞吐问题，不代表句柄失效，不再断开连接。`SerialConnection` 内部**所有后台路径都不向外抛异常**，统一通过 `Faulted` 事件上报。
 
 ### 6.8 热插拔与自动重连
 
 ```
-WMI Win32_DeviceChangeEvent (EventType=2 到达 / 3 移除)
-  └─ SerialDeviceWatcher.DeviceChanged（后台线程）
+WMI __InstanceCreationEvent / __InstanceDeletionEvent
+    （仅 Ports (COM & LPT) 设备类，ClassGuid={4d36e978-...}）
+  └─ SerialDeviceWatcher.DeviceChanged(eventType, comName)（后台线程）
        └─ SerialViewModel.OnDeviceChanged → 封送 UI 线程 → ArmDebounce
-            ├─ 记录 _pendingRemoval（仅 EventType=3）
+            ├─ 记录 _pendingRemovals（仅 EventType=3，且事件带 COM 名）
             └─ 重启 500ms DispatcherTimer（合并连续事件）
                  └─ OnDebounceTick → HandleDeviceChanged
 ```
+
+> 早期订阅的是系统级 `Win32_DeviceChangeEvent`，任意设备（U 盘、键鼠、蓝牙、显示器……）插拔都会到达，被当成串口拔插去重建句柄，表现为“串口自己断开”。现在只订阅串口设备类，事件携带受影响的 COM 名；WMI 不支持时降级为通用设备事件监听（只刷新列表，不做句柄重建）。
 
 `HandleDeviceChanged` 分三步：
 
@@ -335,11 +338,11 @@ WMI Win32_DeviceChangeEvent (EventType=2 到达 / 3 移除)
    - 新出现的口：创建 `SerialDeviceInfo` 加入集合，返回“新增设备列表”。
    - 未变化的：保留原状态与连接。
 2. 对新设备检查 `_reconnectKeys`，命中则 `StartConnect(silent: true)`（静默自动重连）。
-3. **快速拔插边缘场景**：去抖窗口内“拔出又插回”导致端口名净变化为零时，`RefreshPorts` 看不出变化，但旧句柄已失效。此时对“本周期发生过移除 + 仍在线上 + 已登记重连”的设备调用 `ForceReconnect`：
+3. **快速拔插边缘场景**：去抖窗口内“拔出又插回”导致端口名净变化为零时，`RefreshPorts` 看不出变化，但旧句柄已失效。此时只对“本周期收到该端口移除事件 + 仍在线上 + 已登记重连”的设备调用 `ForceReconnect`：
    - `ConnectVersion++`
-   - 释放旧连接
+   - 释放旧连接，停止测试会话
    - `await` 旧在途任务结束（其探测结果因版本已过期被丢弃）
-   - 重新 `StartConnect`
+   - 等待期间若已由其他流程重新连上则保持现状；否则把可能残留的 `Connecting` 归零后重新 `StartConnect`
 
 **重连标识** `ReconnectKey`：USB 设备用 `USB:<VID>:<PID>`（重插后 COM 号变化也能匹配）；无 VID/PID 时用 `PORT:<端口名>` 兜底。
 

@@ -64,6 +64,13 @@
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
+                            <!-- 发送行尾：发送框内容后追加 None / LF / CR / CRLF -->
+                            <ComboBox Width="88" Margin="0,0,12,0"
+                                      VerticalAlignment="Center"
+                                      ToolTip="{loc:Translate 发送框内容后追加的行尾字符，None 表示不追加}"
+                                      ItemsSource="{Binding NewLineOptions}"
+                                      SelectedItem="{Binding NewLineOption, Mode=TwoWay}"/>
+
                             <!-- HEX 模式：勾选后发送框按十六进制解析，日志按 HEX 显示 -->
                             <CheckBox VerticalAlignment="Center"
                                       Margin="0,0,12,0"

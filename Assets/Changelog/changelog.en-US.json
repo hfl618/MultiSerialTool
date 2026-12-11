@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.1.0",
+    "date": "2026-12-11",
+    "notes": [
+      "Fix a serial port disconnecting by itself: hot-plug watching is now limited to the serial-port device class, so plugging in a USB drive, keyboard or other unrelated device no longer rebuilds the handle of a connected port; frame errors and receive-buffer overflows now log a throttled warning instead of dropping the connection",
+      "Fix a serial port staying disconnected after a fast unplug and replug: when a stale task had left the state at connecting, the forced reconnect now resets it before reconnecting instead of silently skipping the reconnect",
+      "The serial page send box now has a line ending option: choose none, LF, CR or CRLF to append after a send, defaulting to CRLF; it applies to both text and HEX modes, and the log records the bytes actually written"
+    ]
+  },
+  {
     "version": "1.0.9",
     "date": "2026-12-08",
     "notes": [

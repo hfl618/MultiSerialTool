@@ -123,6 +123,25 @@ public class SerialWorkspaceViewModel : ViewModelBase
         }
     }
 
+    private NewLineOption _newLineOption;
+    /// <summary>手动发送框追加的行尾（跨重启保留）；规则命令的行尾由命令自身配置决定</summary>
+    public NewLineOption NewLineOption
+    {
+        get => _newLineOption;
+        set
+        {
+            if (SetProperty(ref _newLineOption, value))
+            {
+                _workspaceState.NewLineOption = value;
+                _workspaceState.Save();
+            }
+        }
+    }
+
+    /// <summary>行尾下拉选项</summary>
+    public IReadOnlyList<NewLineOption> NewLineOptions { get; } =
+        Enum.GetValues<NewLineOption>();
+
     private string _findHighlightQuery = string.Empty;
     /// <summary>当前查找表达式原文，供日志高亮使用；为空表示不高亮</summary>
     public string FindHighlightQuery
@@ -345,6 +364,9 @@ public class SerialWorkspaceViewModel : ViewModelBase
             RebuildFromRule();
 
         _isHexDisplay = _workspaceState.IsHexDisplay;
+        _newLineOption = Enum.IsDefined(_workspaceState.NewLineOption)
+            ? _workspaceState.NewLineOption
+            : NewLineOption.CRLF;
         _sidePaneOpen = _workspaceState.SidePaneOpen;
         _sidePaneWidth = _workspaceState.SidePaneWidth is >= 180 and <= 360
             ? _workspaceState.SidePaneWidth
@@ -891,6 +913,7 @@ public class SerialWorkspaceViewModel : ViewModelBase
     /// <summary>
     /// 发送：HEX 开关打开时把发送框内容按十六进制解析成字节发出，
     /// 关闭时按 UTF-8 文本发出；随后通过事件交给外层写端口。
+    /// 两种模式发出的都是「编辑内容 + 所选行尾」，日志记录的是真实上线字节。
     /// </summary>
     private void Send()
     {
@@ -911,6 +934,7 @@ public class SerialWorkspaceViewModel : ViewModelBase
 
             _device.Composer.Commit();
             RaisePropertyChanged(nameof(SendText));
+            hex = AppendNewLineHex(hex);
             TxSubmitted?.Invoke(SerialTxPayload.FromHex(hex));
             LogService.Current.Info("Serial", "SendData", hex);
             return;
@@ -919,9 +943,36 @@ public class SerialWorkspaceViewModel : ViewModelBase
         string text = _device.Composer.Commit();
         RaisePropertyChanged(nameof(SendText));
 
+        text += NewLineSuffixText;
         TxSubmitted?.Invoke(SerialTxPayload.FromText(text));
         LogService.Current.Info("Serial", "SendData",
             text.Replace("\r", "\\r").Replace("\n", "\\n"));
+    }
+
+    /// <summary>文本模式追加的行尾原文</summary>
+    private string NewLineSuffixText => NewLineOption switch
+    {
+        NewLineOption.CRLF => "\r\n",
+        NewLineOption.LF => "\n",
+        NewLineOption.CR => "\r",
+        _ => string.Empty
+    };
+
+    /// <summary>HEX 模式追加的行尾字节（归一化 HEX 串，无后缀时原样返回）</summary>
+    private string AppendNewLineHex(string normalizedHex)
+    {
+        string suffix = NewLineOption switch
+        {
+            NewLineOption.CRLF => "0D 0A",
+            NewLineOption.LF => "0A",
+            NewLineOption.CR => "0D",
+            _ => string.Empty
+        };
+
+        if (suffix.Length == 0)
+            return normalizedHex;
+
+        return normalizedHex.Length == 0 ? suffix : $"{normalizedHex} {suffix}";
     }
 
     /// <summary>

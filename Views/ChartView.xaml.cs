@@ -577,7 +577,12 @@ namespace MultiSerialTool.Views
             diagram.AxisX = new AxisX2D
             {
                 Visible = true,
-                DateTimeScaleOptions = new AutomaticDateTimeScaleOptions()
+                // AggregateFunction 默认 Average：同一时间刻度区间内的多个上报点会被取平均，
+                // 曲线显示的上报值并不存在（如功率 0.36 与 141.08 合成 70.72），必须关闭
+                DateTimeScaleOptions = new AutomaticDateTimeScaleOptions
+                {
+                    AggregateFunction = AggregateFunction.None
+                }
             };
             diagram.AxisY = new AxisY2D();
 
@@ -766,24 +771,31 @@ namespace MultiSerialTool.Views
                 1 => new ManualDateTimeScaleOptions
                 {
                     MeasureUnit = DateTimeMeasureUnit.Second,
-                    GridAlignment = DateTimeGridAlignment.Second
+                    GridAlignment = DateTimeGridAlignment.Second,
+                    AggregateFunction = AggregateFunction.None
                 },
                 2 => new ManualDateTimeScaleOptions
                 {
                     MeasureUnit = DateTimeMeasureUnit.Minute,
-                    GridAlignment = DateTimeGridAlignment.Minute
+                    GridAlignment = DateTimeGridAlignment.Minute,
+                    AggregateFunction = AggregateFunction.None
                 },
                 3 => new ManualDateTimeScaleOptions
                 {
                     MeasureUnit = DateTimeMeasureUnit.Hour,
-                    GridAlignment = DateTimeGridAlignment.Hour
+                    GridAlignment = DateTimeGridAlignment.Hour,
+                    AggregateFunction = AggregateFunction.None
                 },
                 4 => new ManualDateTimeScaleOptions
                 {
                     MeasureUnit = DateTimeMeasureUnit.Day,
-                    GridAlignment = DateTimeGridAlignment.Day
+                    GridAlignment = DateTimeGridAlignment.Day,
+                    AggregateFunction = AggregateFunction.None
                 },
-                _ => new AutomaticDateTimeScaleOptions()
+                _ => new AutomaticDateTimeScaleOptions
+                {
+                    AggregateFunction = AggregateFunction.None
+                }
             };
         }
 
