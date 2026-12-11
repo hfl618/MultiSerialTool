@@ -586,6 +586,12 @@ namespace MultiSerialTool.Views
                 ShowForPoints = true,
                 ShowForSeries = false
             };
+            // 默认是点击才弹出，改为悬停即显示，鼠标移到数据点上就能看到原始值
+            chart.ToolTipController = new ChartToolTipController
+            {
+                OpenMode = ToolTipOpenMode.OnHover,
+                InitialDelay = TimeSpan.Zero
+            };
 
             var diagram = new XYDiagram2D();
             diagram.AxisX = new AxisX2D
