@@ -606,16 +606,16 @@ namespace MultiSerialTool.Views
             };
             diagram.AxisY = new AxisY2D();
 
-            // 启用轴导航：仅横轴（时间）支持滚轮缩放、拖拽平移、滚动条与框选；
-            // 纵轴关闭导航，不出现滚动条、不允许缩放，量程随数据自动调整
+            // 轴导航：平移只走底部滚动条，关闭鼠标拖拽平移与框选缩放，
+            // 避免悬停查看数据点时把图表拖走；纵轴不参与导航
             diagram.EnableAxisXNavigation = true;
             diagram.EnableAxisYNavigation = false;
             diagram.NavigationOptions = new NavigationOptions
             {
-                UseMouse = true,
+                UseMouse = false,
                 UseKeyboard = true,
                 UseScrollBars = true,
-                EnableZoomToRectangle = true,
+                EnableZoomToRectangle = false,
                 // X 轴允许放大到原始范围 100 倍查看局部；Y 轴固定 100%，即不缩放
                 AxisXMaxZoomPercent = 10000,
                 AxisYMaxZoomPercent = 100
