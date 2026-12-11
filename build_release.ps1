@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     MultiSerialTool 一键发布脚本：tag 驱动版本号 → publish → ZIP → SHA256 → OTA 清单 → Inno Setup 安装包 →（可选）上传 GitHub Release 并清理本地大文件
 .DESCRIPTION
