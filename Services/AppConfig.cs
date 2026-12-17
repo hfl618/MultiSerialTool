@@ -12,6 +12,9 @@ public class AppConfig
     /// <summary>上次保存的图表规则文本（粘贴框内容）；为空时不自动重建图表</summary>
     public string? ChartRuleText { get; set; }
 
+    /// <summary>已隐藏的图表页签名：只影响显示与导出，不停止解析和记录</summary>
+    public System.Collections.Generic.List<string> HiddenChartTabs { get; set; } = new();
+
     /// <summary>
     /// 串口消息组包的空闲间隔（毫秒）：间隔小于该值的连续数据视为同一条消息合并，
     /// 超过则封帧。默认 30ms；设备上报较慢、字节间隔偏大时可适当调大。

@@ -48,6 +48,7 @@ namespace MultiSerialTool.Views
         };
 
         private readonly List<TabRuntime> _tabs = new();
+        private readonly HashSet<string> _hiddenTabNames = new(StringComparer.Ordinal);
         private DataTable _recordTable = new();
 
         private SerialWorkspaceViewModel? _vm;
@@ -73,6 +74,15 @@ namespace MultiSerialTool.Views
             try
             {
                 var cfg = AppConfig.Load();
+                _hiddenTabNames.Clear();
+                if (cfg.HiddenChartTabs is not null)
+                {
+                    foreach (var name in cfg.HiddenChartTabs)
+                    {
+                        if (!string.IsNullOrWhiteSpace(name))
+                            _hiddenTabNames.Add(name);
+                    }
+                }
                 if (!string.IsNullOrWhiteSpace(cfg.ChartRuleText))
                 {
                     PasteBox.Text = cfg.ChartRuleText;
@@ -174,8 +184,9 @@ namespace MultiSerialTool.Views
                     _tabs.Add(BuildTab(seg));
 
                 RecordGrid.ItemsSource = _recordTable.DefaultView;
-                EmptyState.Visibility = Visibility.Collapsed;
-                ChartTabs.SelectedIndex = 0;
+                UpdateEmptyStates();
+                if (ChartTabs.Items.Count > 0)
+                    ChartTabs.SelectedIndex = 0;
 
                 BindViewModel(DataContext as SerialWorkspaceViewModel);
 
@@ -198,7 +209,12 @@ namespace MultiSerialTool.Views
             var rules = ParseRuleBody(seg.Body);
             var (chart, seriesList) = BuildEmptyChart(rules);
 
-            var runtime = new TabRuntime { TabName = tabName, Chart = chart };
+            var runtime = new TabRuntime
+            {
+                TabName = tabName,
+                Chart = chart,
+                IsHidden = _hiddenTabNames.Contains(tabName)
+            };
             for (int i = 0; i < rules.Count; i++)
             {
                 var fb = new FieldBinding
@@ -218,7 +234,10 @@ namespace MultiSerialTool.Views
             ApplyAxes(runtime);
             ApplyScale(runtime);
 
-            ChartTabs.Items.Add(new DXTabItem { Header = tabName, Content = chart });
+            var tabItem = new DXTabItem { Header = tabName, Content = chart };
+            runtime.TabItem = tabItem;
+            if (!runtime.IsHidden)
+                ChartTabs.Items.Add(tabItem);
             return runtime;
         }
 
@@ -306,7 +325,7 @@ namespace MultiSerialTool.Views
                 // 重新绑定让 DataGrid 为运行时新增的列生成视图列（AutoGenerateColumns
                 // 仅在首次绑定生效），数据仍在同一 DataTable，不丢失
                 RefreshRecordGrid();
-                EmptyState.Visibility = Visibility.Collapsed;
+                UpdateEmptyStates();
 
                 BindViewModel(DataContext as SerialWorkspaceViewModel);
 
@@ -327,7 +346,7 @@ namespace MultiSerialTool.Views
         /// <summary>
         /// 按粘贴框规则的最新顺序重排页签。只移动 DXTabItem 的位置（Remove/Insert，
         /// 不 dispose、不重建），因此各 runtime、曲线点、字段与数据表列完全不受影响；
-        /// 未出现在新规则里的页签按原相对顺序补在末尾。
+        /// 未出现在新规则里的页签按原相对顺序补在末尾。隐藏页签不参与可见页签排序。
         /// </summary>
         private void ReorderTabs(List<string> preferredNames)
         {
@@ -339,28 +358,6 @@ namespace MultiSerialTool.Views
                     desired.Add(rt.TabName);
             }
 
-            // 建立 tabName -> DXTabItem 映射
-            var itemsByName = new Dictionary<string, DXTabItem>(StringComparer.Ordinal);
-            foreach (var obj in ChartTabs.Items)
-            {
-                if (obj is DXTabItem item && item.Header is string name)
-                    itemsByName[name] = item;
-            }
-
-            // 逐项移动到目标位置；Remove/Insert 仅改变排列，不销毁图表与数据
-            for (int i = 0; i < desired.Count; i++)
-            {
-                if (!itemsByName.TryGetValue(desired[i], out var item))
-                    continue;
-
-                int current = ChartTabs.Items.IndexOf(item);
-                if (current != i)
-                {
-                    ChartTabs.Items.Remove(item);
-                    ChartTabs.Items.Insert(i, item);
-                }
-            }
-
             // 同步内部 runtime 列表顺序（仅排列，不改动任何字段与数据）
             var reordered = desired
                 .Select(name => _tabs.FirstOrDefault(t =>
@@ -370,6 +367,150 @@ namespace MultiSerialTool.Views
 
             _tabs.Clear();
             _tabs.AddRange(reordered!);
+
+            // 可见页签按 runtime 顺序重排；Remove/Insert 仅改变排列，不销毁图表与数据
+            int visibleIndex = 0;
+            foreach (var rt in _tabs)
+            {
+                if (rt.IsHidden || rt.TabItem is null)
+                    continue;
+
+                int current = ChartTabs.Items.IndexOf(rt.TabItem);
+                if (current < 0)
+                {
+                    ChartTabs.Items.Insert(Math.Min(visibleIndex, ChartTabs.Items.Count), rt.TabItem);
+                }
+                else if (current != visibleIndex)
+                {
+                    ChartTabs.Items.Remove(rt.TabItem);
+                    ChartTabs.Items.Insert(Math.Min(visibleIndex, ChartTabs.Items.Count), rt.TabItem);
+                }
+                visibleIndex++;
+            }
+        }
+
+        private void SetTabHidden(TabRuntime rt, bool hidden, bool persist = true)
+        {
+            if (rt.IsHidden == hidden)
+                return;
+
+            rt.IsHidden = hidden;
+            if (hidden)
+                _hiddenTabNames.Add(rt.TabName);
+            else
+                _hiddenTabNames.Remove(rt.TabName);
+
+            ApplyTabVisibility(rt);
+            RefreshRecordGrid();
+            UpdateEmptyStates();
+            if (persist)
+                SaveHiddenTabs();
+        }
+
+        private void ApplyTabVisibility(TabRuntime rt)
+        {
+            if (rt.TabItem is null)
+                return;
+
+            int current = ChartTabs.Items.IndexOf(rt.TabItem);
+            if (rt.IsHidden)
+            {
+                if (current >= 0)
+                    ChartTabs.Items.Remove(rt.TabItem);
+                if (ChartTabs.Items.Count > 0 && ChartTabs.SelectedIndex < 0)
+                    ChartTabs.SelectedIndex = 0;
+                return;
+            }
+
+            if (current >= 0)
+                return;
+
+            int index = _tabs.IndexOf(rt);
+            int insertAt = 0;
+            for (int i = 0; i < index; i++)
+            {
+                var other = _tabs[i];
+                if (!other.IsHidden && other.TabItem is not null &&
+                    ChartTabs.Items.Contains(other.TabItem))
+                {
+                    insertAt++;
+                }
+            }
+
+            ChartTabs.Items.Insert(Math.Min(insertAt, ChartTabs.Items.Count), rt.TabItem);
+            ChartTabs.SelectedItem = rt.TabItem;
+        }
+
+        private void UpdateEmptyStates()
+        {
+            bool hasTabs = _tabs.Count > 0;
+            bool hasVisibleTabs = _tabs.Any(t => !t.IsHidden && t.TabItem is not null);
+            EmptyState.Visibility = hasTabs ? Visibility.Collapsed : Visibility.Visible;
+            AllHiddenState.Visibility = hasTabs && !hasVisibleTabs
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private HashSet<string> GetHiddenColumns() => _tabs
+            .Where(t => t.IsHidden)
+            .SelectMany(t => t.Fields)
+            .Select(f => f.Column)
+            .ToHashSet(StringComparer.Ordinal);
+
+        private void SaveHiddenTabs()
+        {
+            try
+            {
+                var cfg = AppConfig.Load();
+                cfg.HiddenChartTabs = _hiddenTabNames
+                    .OrderBy(n => n, StringComparer.Ordinal)
+                    .ToList();
+                cfg.Save();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"保存图表隐藏状态失败：{ex.Message}");
+            }
+        }
+
+        private void BtnChartVisible_Click(object sender, RoutedEventArgs e)
+        {
+            if (_tabs.Count == 0)
+                return;
+
+            var menu = new System.Windows.Controls.ContextMenu
+            {
+                PlacementTarget = BtnChartVisible,
+                Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom
+            };
+
+            foreach (var rt in _tabs)
+            {
+                var tab = rt;
+                var item = new System.Windows.Controls.MenuItem
+                {
+                    Header = tab.TabName,
+                    IsCheckable = true,
+                    IsChecked = !tab.IsHidden,
+                    StaysOpenOnClick = true
+                };
+                item.Click += (_, _) => SetTabHidden(tab, !tab.IsHidden);
+                menu.Items.Add(item);
+            }
+
+            menu.Closed += (_, _) => BtnChartVisible.ContextMenu = null;
+            BtnChartVisible.ContextMenu = menu;
+            menu.IsOpen = true;
+        }
+
+        private void HideCurrentTab_Click(object sender, RoutedEventArgs e)
+        {
+            if (ChartTabs.SelectedItem is DXTabItem { Header: string name })
+            {
+                var rt = _tabs.FirstOrDefault(t =>
+                    string.Equals(t.TabName, name, StringComparison.Ordinal));
+                if (rt is not null)
+                    SetTabHidden(rt, true);
+            }
         }
 
         // 清空：清除图表点、记录与订阅，回到空状态
@@ -380,7 +521,12 @@ namespace MultiSerialTool.Views
             _tabs.Clear();
             _recordTable = new DataTable();
             RecordGrid.ItemsSource = null;
-            EmptyState.Visibility = Visibility.Visible;
+            if (_hiddenTabNames.Count > 0)
+            {
+                _hiddenTabNames.Clear();
+                SaveHiddenTabs();
+            }
+            UpdateEmptyStates();
         }
 
         // 导出数据记录表为 CSV（UTF-8 BOM，Excel 可直接打开）
@@ -406,7 +552,7 @@ namespace MultiSerialTool.Views
 
             try
             {
-                CsvExporter.WriteDataTable(_recordTable, dialog.FileName);
+                CsvExporter.WriteDataTable(_recordTable, dialog.FileName, GetHiddenColumns());
                 DXMessageBox.Show(
                     $"已导出 {_recordTable.Rows.Count} 条记录到：\n{dialog.FileName}",
                     "导出CSV", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1078,6 +1224,12 @@ namespace MultiSerialTool.Views
         private void RecordGrid_AutoGeneratingColumn(
             object sender, System.Windows.Controls.DataGridAutoGeneratingColumnEventArgs e)
         {
+            if (e.PropertyName is not null && GetHiddenColumns().Contains(e.PropertyName))
+            {
+                e.Cancel = true;
+                return;
+            }
+
             if (e.Column is System.Windows.Controls.DataGridTextColumn tc && e.PropertyName != null)
             {
                 tc.Binding = new System.Windows.Data.Binding($"[{e.PropertyName}]")
@@ -1287,6 +1439,8 @@ namespace MultiSerialTool.Views
             public string TabName { get; set; } = string.Empty;
             public Regex? AnchorRegex { get; set; }
             public ChartControl? Chart { get; set; }
+            public DXTabItem? TabItem { get; set; }
+            public bool IsHidden { get; set; }
             public List<FieldBinding> Fields { get; } = new();
             // 当前挂独立轴的字段下标，-1 表示全部共用主轴
             public int PromotedIndex { get; set; } = -1;

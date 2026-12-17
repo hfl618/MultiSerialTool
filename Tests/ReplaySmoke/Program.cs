@@ -217,6 +217,54 @@ internal static class Program
                   $"log={device.LogEntries.Count - beforeLogOnly} " +
                   $"points={GetChartPointCount(chartView)}");
 
+            // 隐藏图表页签：页签与数据记录列隐藏、导出排除，但数据继续累计，取消隐藏后恢复
+            var tabsField = typeof(ChartView).GetField(
+                "_tabs", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var tabs = (System.Collections.IList)tabsField.GetValue(chartView)!;
+            var tabRuntime = tabs[0]!;
+            var setHidden = typeof(ChartView).GetMethod(
+                "SetTabHidden", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var getHiddenColumns = typeof(ChartView).GetMethod(
+                "GetHiddenColumns", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+            var chartTabs = chartView.FindName("ChartTabs")!;
+            int tabItemCount = ((System.Collections.IEnumerable)chartTabs.GetType()
+                .GetProperty("Items")!.GetValue(chartTabs)!).Cast<object>().Count();
+            var allHiddenState = (UIElement)chartView.FindName("AllHiddenState")!;
+
+            setHidden.Invoke(chartView, new object?[] { tabRuntime, true, false });
+            var hiddenColumns = (IReadOnlySet<string>)getHiddenColumns.Invoke(chartView, null)!;
+            int tabItemCountAfterHide = ((System.Collections.IEnumerable)chartTabs.GetType()
+                .GetProperty("Items")!.GetValue(chartTabs)!).Cast<object>().Count();
+
+            workspace.ReplayRx(new DateTime(2026, 12, 11, 10, 0, 3),
+                Encoding.UTF8.GetBytes("Voltage = 310.00, Current = 0.70, Power = 160.00"),
+                logEntry: false);
+
+            Check("隐藏页签后页签移除且显示全部隐藏提示",
+                  tabItemCount == 1 && tabItemCountAfterHide == 0 &&
+                  allHiddenState.Visibility == Visibility.Visible,
+                  $"tabs={tabItemCount}->{tabItemCountAfterHide} " +
+                  $"allHidden={allHiddenState.Visibility}");
+            Check("隐藏页签对应数据列被排除",
+                  hiddenColumns.Count == 3 &&
+                  hiddenColumns.Contains("图表1.Voltage") &&
+                  hiddenColumns.Contains("图表1.Current") &&
+                  hiddenColumns.Contains("图表1.Power"),
+                  string.Join(",", hiddenColumns));
+            Check("隐藏期间数据继续累计",
+                  GetChartPointCount(chartView) == 12,
+                  $"points={GetChartPointCount(chartView)}");
+
+            setHidden.Invoke(chartView, new object?[] { tabRuntime, false, false });
+            int tabItemCountAfterShow = ((System.Collections.IEnumerable)chartTabs.GetType()
+                .GetProperty("Items")!.GetValue(chartTabs)!).Cast<object>().Count();
+            Check("取消隐藏后页签恢复且数据保留",
+                  tabItemCountAfterShow == 1 &&
+                  allHiddenState.Visibility == Visibility.Collapsed &&
+                  GetChartPointCount(chartView) == 12,
+                  $"tabs={tabItemCountAfterShow} points={GetChartPointCount(chartView)}");
+
             // 大批量：贴近真实 3379 行、跨度近 16 小时的 TXT 记录
             string big = Path.Combine(root, "big.txt");
             var builder = new StringBuilder();

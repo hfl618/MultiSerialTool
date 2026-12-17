@@ -52,6 +52,9 @@
                 <dx:SimpleButton x:Name="BtnSave" Margin="4,0" ToolTip="{loc:Translate 保存配置}"
                                  Glyph="{dx:SvgImageSource Uri='/Assets/Icons/save.svg'}"
                                  GlyphWidth="18" GlyphHeight="18" Click="BtnSave_Click"/>
+                <dx:SimpleButton x:Name="BtnChartVisible" Margin="4,0" ToolTip="{loc:Translate 显示/隐藏图表}"
+                                 Glyph="{dx:SvgImageSource Uri='/Assets/Icons/down-square.svg'}"
+                                 GlyphWidth="18" GlyphHeight="18" Click="BtnChartVisible_Click"/>
 
                 <dxe:CheckEdit x:Name="ChkAppend" Content="{loc:Translate 追加解析}" IsChecked="True"
                                 VerticalAlignment="Center" Margin="8,0,0,0"
@@ -98,12 +101,23 @@
 
         <!-- ========== 多页图表区：页签由解析结果动态生成，无数据时显示空状态 ========== -->
         <Grid Margin="0,6,0,0">
-            <dx:DXTabControl x:Name="ChartTabs"/>
+            <dx:DXTabControl x:Name="ChartTabs">
+                <dx:DXTabControl.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="{loc:Translate 隐藏当前图表}" Click="HideCurrentTab_Click"/>
+                    </ContextMenu>
+                </dx:DXTabControl.ContextMenu>
+            </dx:DXTabControl>
             <Border x:Name="EmptyState" Background="#FFFFFF">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                     <TextBlock Text="{loc:Translate 粘贴并解析}" FontSize="14" Foreground="#666666"/>
                     <TextBlock Text="{loc:Translate 新增页面提示}" FontSize="12" Foreground="#999999" Margin="0,6,0,0"/>
                 </StackPanel>
+            </Border>
+            <Border x:Name="AllHiddenState" Background="#FFFFFF" Visibility="Collapsed">
+                <TextBlock Text="{loc:Translate 所有图表已隐藏，可在工具栏恢复显示}"
+                           FontSize="12" Foreground="#999999"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
         </Grid>
     </DockPanel>

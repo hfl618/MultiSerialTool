@@ -11,11 +11,14 @@ namespace MultiSerialTool.Services;
 /// </summary>
 public static class CsvExporter
 {
-    /// <summary>把数据表写入指定路径的 CSV 文件（UTF-8 BOM）</summary>
-    public static void WriteDataTable(DataTable table, string path)
+    /// <summary>把数据表写入指定路径的 CSV 文件（UTF-8 BOM）；可排除指定列</summary>
+    public static void WriteDataTable(DataTable table, string path,
+        IReadOnlySet<string>? excludedColumns = null)
     {
         var sb = new StringBuilder();
-        var columns = table.Columns.Cast<DataColumn>().ToList();
+        var columns = table.Columns.Cast<DataColumn>()
+            .Where(c => excludedColumns is null || !excludedColumns.Contains(c.ColumnName))
+            .ToList();
 
         // 表头
         sb.AppendLine(string.Join(",", columns.Select(c => Escape(c.ColumnName))));

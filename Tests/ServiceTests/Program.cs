@@ -339,6 +339,15 @@ try
     Check("CSV 日期格式", lines[1].Contains("2026-11-14 01:02:03.045"), lines[1]);
     Check("CSV 逗号转义", lines[2].Contains("\"含,逗号\""), lines[2]);
     Check("CSV 引号双写", lines[3].Contains("\"含\"\"引号\"\"\""), lines[3]);
+
+    var csvExcludedPath = Path.Combine(csvDir, "out_excluded.csv");
+    CsvExporter.WriteDataTable(table, csvExcludedPath, new HashSet<string> { "名称" });
+    var excludedLines = File.ReadAllText(csvExcludedPath, Encoding.UTF8)
+        .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+    Check("CSV 可排除隐藏列",
+        excludedLines.Length == 4 && excludedLines[0] == "时间,数值" &&
+        !excludedLines[1].Contains("普通"),
+        excludedLines.Length > 0 ? excludedLines[0] : "空");
 }
 finally
 {
