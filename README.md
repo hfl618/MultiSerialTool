@@ -455,6 +455,36 @@ WMI __InstanceCreationEvent / __InstanceDeletionEvent
    - 隐藏状态按页签名保存到 `AppConfig.HiddenChartTabs`，下次打开自动恢复；清空（`BtnClear_Click`）会同时清空隐藏状态。
 7. 清空会清掉图表、页签、记录表与订阅，回到空状态。
 
+### 7.4 测试流程（`TestFlowService` + `TestFlowCsvStore`）
+
+设备规则顶层的 `testPlans` 数组定义若干测试计划（旧的单套 `testFlow` 仍兼容）。计划字段：`enabled`、`autoStartOnConnect`、`title`、`outputFile`、`dedupBy`、`steps`、`columns`。
+
+1. **步骤类型**（`steps[].type`）
+   - `command`：按 `command` 名（大小写不敏感）发规则 `commands` 里的命令，等该命令 `expect` 的帧或正则命中、`asserts` 全部通过后进下一步，超时判失败；
+   - `input`：等操作员在测试页填值（`inputKey`、`label`、`unit`、`min`/`max`、`required`），提交后继续；
+   - `save`：按 `columns` 组装一行写 CSV。
+2. **列来源**（`columns[].source`）：`field:键` 展示值、`value:键` 数值（按 `format`）、`input:键` 人工输入、`rxlog:正则` 最新命中的接收日志（`prefix` 中 `{time}` 取该日志时间）、`accuracy:测量列:实际列`（`|测量−实际| / |实际| × 100`，带 `%`）、`formula:表达式`、`time`、`port`、`literal:文本`。
+3. **执行与落盘**：连接设备后按 `autoStartOnConnect` 自动开始，测试页顶部下拉可切换计划；结果写到 `<程序目录>\Data\Production\<outputFile>`，按 `dedupBy` 列组合 upsert（同键更新原行并移到表尾），9 位以上纯数字按 Excel 文本写。
+
+**计量值测试模板（`Assets/DeviceRules/计量值测试.json`）**
+
+| 步骤 | TX（HEX，`[UDSUM]`/`[SUM]` 由程序补校验） | 预期 RX（mask，`??` 任意字节） | 预期解析 |
+|---|---|---|---|
+| 查 UUID | `53 57 49 4F 54 54 0C 01 04 00 [UDSUM] [SUM]` | `53 57 49 4F 54 54 13 81 0B` + 10 个 `??` | `uuid` = 第 9 字节起 8 字节大写 HEX，写入 `ID` 列 |
+| 查 APN | `53 57 49 4F 54 54 0C 01 04 01 [UDSUM] [SUM]` | `53 57 49 4F 54 54 17 81 0F` + 12 个 `??` | `apn` = 第 9 字节起 12 字节 ASCII（去尾部 `\0` 与空白） |
+| 校准 | 模板内 `txFrame` 为空、`enabled: false`（占位待填） | 正则 `Voltage\s*=[\s\S]*?Power\s*=` | 区间断言：电压 200~240、电流 0.5~1.5、功率 180~210 |
+| 输入 | — | — | 万用表 0~10V、功率实际值 |
+| 保存 | — | — | 写 `Data\Production\计量值测试.csv` |
+
+回环验证（不接真实设备）：
+
+1. 用虚拟串口对（com0com）或两路 USB-TTL 对接，一端给软件，另一端开串口助手。
+2. 导入规则、规则选 `计量值测试`、连接软件端口；流程应自动停在「查 UUID」，日志出现 TX `53 57 49 4F 54 54 0C 01 04 00 xx xx`。
+3. 助手回 `53 57 49 4F 54 54 13 81 0B 01 02 03 04 05 06 07 08 00 00`，预期前进到「查 APN」，`ID` 列读到 `0102030405060708`。
+4. 助手回 `53 57 49 4F 54 54 17 81 0F 43 4D 4E 45 54 00 00 00 00 00 00 00`，预期 `apn = CMNET` 并进入「校准」。
+5. 「校准」是占位步骤（命令未启用、帧为空），会停在该步直到超时；填好真实校准帧后，助手回文本 `Voltage=220.50 Current=1.02 Power=205.30` 应通过三条区间断言。
+6. 输入 `8.00` 与 `200.0` 保存，打开 `Data\Production\计量值测试.csv`：`计量值-电压/电流/功率` 为 220.50 / 1.02 / 205.30，`精度` 为 `2.65%`；同一 ID + 端口重测应更新原行、不新增行。
+
 ---
 
 ## 8. 本地化系统
