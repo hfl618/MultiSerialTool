@@ -237,6 +237,28 @@ public class SerialWorkspaceViewModel : ViewModelBase
     /// <summary>统一命令列表（侧边栏单列表绑定，不再区分快捷/自动）</summary>
     public ObservableCollection<CommandRule> CommandItems { get; } = new();
 
+    private bool _hasNoRule;
+    /// <summary>
+    /// 当前端口是否未绑定规则。未绑定时侧边栏仍可加命令，
+    /// 但命令只存在于内存（本次运行），要靠「存为规则」才能落盘。
+    /// </summary>
+    public bool HasNoRule
+    {
+        get => _hasNoRule;
+        private set
+        {
+            if (SetProperty(ref _hasNoRule, value))
+                RaisePropertyChanged(nameof(HasUnboundCommands));
+        }
+    }
+
+    /// <summary>存在尚未保存到规则的自定义命令（切规则会丢弃，切换前要确认）</summary>
+    public bool HasUnboundCommands => _hasNoRule && CommandItems.Count > 0;
+
+    /// <summary>未绑定规则时侧边栏里的临时命令快照（新建规则时一并写进去）</summary>
+    public IReadOnlyList<CommandRule> UnboundCommands
+        => _hasNoRule ? CommandItems.ToList() : Array.Empty<CommandRule>();
+
     /// <summary>断言调度器</summary>
     private readonly ExpectationRunner _expectationRunner = new();
 
@@ -385,6 +407,8 @@ public class SerialWorkspaceViewModel : ViewModelBase
         RuleSessionService.Current.RuleChanged += RebuildFromRule;
         if (RuleSessionService.Current.CurrentRule is not null)
             RebuildFromRule();
+        else
+            HasNoRule = true;   // 启动即无规则：侧边栏仍允许加临时命令
 
         _isHexDisplay = _workspaceState.IsHexDisplay;
         _newLineOption = Enum.IsDefined(_workspaceState.NewLineOption)
@@ -430,8 +454,13 @@ public class SerialWorkspaceViewModel : ViewModelBase
         CommandItems.Clear();
 
         var rule = RuleSessionService.Current.CurrentRule;
+        HasNoRule = rule is null;
         if (rule is null)
+        {
+            _selectionAnchor = null;
+            RefreshSelectionCanExecute();
             return;
+        }
 
         foreach (var cmd in rule.Commands)
         {
@@ -455,10 +484,6 @@ public class SerialWorkspaceViewModel : ViewModelBase
     /// <summary>侧边栏新增一条自定义命令：弹窗填写后写入规则并持久化</summary>
     private void AddCommandItem()
     {
-        var rule = RuleSessionService.Current.CurrentRule;
-        if (rule is null)
-            return;
-
         var editor = new CommandEditorWindow
         {
             Owner = System.Windows.Application.Current?.MainWindow
@@ -468,10 +493,23 @@ public class SerialWorkspaceViewModel : ViewModelBase
 
         var cmd = editor.Result;
         cmd.Index = CommandItems.Count + 1;
-        rule.Commands.Add(cmd);
         cmd.PropertyChanged += OnCommandItemPropertyChanged;
         CommandItems.Add(cmd);
-        PersistCommands();
+
+        var rule = RuleSessionService.Current.CurrentRule;
+        if (rule is null)
+        {
+            // 未绑定规则也允许先加：命令只留在侧边栏（本次运行有效），
+            // 点「存为规则」新建规则时会把这些命令一起写进去。
+            LogService.Current.Info("Command", $"临时命令已加入侧边栏（未绑定规则）：{cmd.Name}");
+            RaisePropertyChanged(nameof(HasUnboundCommands));
+        }
+        else
+        {
+            rule.Commands.Add(cmd);
+            PersistCommands();
+        }
+
         SelectOnly(cmd);
     }
 

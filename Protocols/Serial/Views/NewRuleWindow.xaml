@@ -1,0 +1,61 @@
+<Window x:Class="MultiSerialTool.Protocols.Serial.NewRuleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:dxe="http://schemas.devexpress.com/winfx/2008/xaml/editors"
+        xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
+        mc:Ignorable="d"
+        Title="{loc:Translate 新建规则}"
+        Icon="/Assets/Icons/app.ico"
+        Width="440" SizeToContent="Height"
+        ShowInTaskbar="False" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#F5F5F5" Foreground="#222222"
+        FocusManager.FocusedElement="{Binding ElementName=NameBox}">
+    <Grid Margin="16,14">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Grid.Column="0"
+                   Text="{loc:Translate 规则名称}"
+                   VerticalAlignment="Center" Margin="0,0,10,0"/>
+        <!-- 规则名即规则文件名，创建后出现在设备类型下拉中，可直接绑定任意端口 -->
+        <dxe:TextEdit x:Name="NameBox" Grid.Row="0" Grid.Column="1"
+                      Margin="0,0,0,10" VerticalAlignment="Center"
+                      ToolTip="{loc:Translate 规则名即规则文件名，仅本机保存，不与出厂规则同名即可}"/>
+
+        <TextBlock Grid.Row="1" Grid.Column="0"
+                   Text="{loc:Translate 参考现有规则}"
+                   VerticalAlignment="Center" Margin="0,0,10,0"/>
+        <!-- 复制一份现有规则作为起点：字段、图表、命令全部带过来，仍可随意改 -->
+        <ComboBox x:Name="TemplateBox" Grid.Row="1" Grid.Column="1"
+                  Margin="0,0,0,10" VerticalContentAlignment="Center"
+                  ToolTip="{loc:Translate 选择一份现有规则作为模板，新规则会复制它的字段、图表与命令；选“空白规则”则从零开始}"/>
+
+        <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,0,0,14">
+            <!-- 整体保存提示：从“无规则”建规则时，侧边栏当前命令会全部写入 -->
+            <TextBlock x:Name="PendingText" Visibility="Collapsed"
+                       Foreground="#B25E00" FontSize="11" TextWrapping="Wrap"
+                       Margin="0,0,0,4"/>
+            <TextBlock Text="{loc:Translate 新规则保存在本机用户目录，创建后立即绑定当前端口}"
+                       Foreground="#888888" FontSize="11" TextWrapping="Wrap"/>
+        </StackPanel>
+
+        <StackPanel Grid.Row="3" Grid.ColumnSpan="2"
+                    Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="{loc:Translate 取消}" IsCancel="True"
+                    Width="76" Height="28" Margin="0,0,8,0"/>
+            <Button Content="{loc:Translate 确定}" IsDefault="True"
+                    Width="76" Height="28" Click="Ok_Click"/>
+        </StackPanel>
+    </Grid>
+</Window>

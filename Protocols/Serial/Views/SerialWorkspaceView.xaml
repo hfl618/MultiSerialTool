@@ -319,12 +319,19 @@
                                               SelectedItem="{Binding RuleEditor.SelectedDeviceType}"
                                               IsTextEditable="False"
                                               Width="120"/>
+                            <!-- 新建：规则名即文件名，创建后立即绑定当前端口，之后侧边栏「+」才有保存位置 -->
+                            <Button Content="{loc:Translate 新建}"
+                                    Command="{Binding RuleEditor.NewRuleCommand}"
+                                    Width="64" Margin="6,0,0,0" Padding="6,3"
+                                    VerticalAlignment="Center"
+                                    ToolTip="{loc:Translate 新建自定义规则：填个名称即可创建并绑定当前端口，之后可自由添加自定义命令}"/>
                             <TextBlock Text="{Binding RuleEditor.TitleMarker}" Foreground="#E06C00"
                                        VerticalAlignment="Center" Margin="6,0,0,0" FontWeight="SemiBold"/>
                             <dxlc:LayoutItem Label="{x:Null}">
                                 <Button Content="{loc:Translate 恢复出厂}"
                                         Command="{Binding RuleEditor.ResetCommand}"
-                                        Width="96" HorizontalAlignment="Left" Padding="6,3"/>
+                                        Width="96" HorizontalAlignment="Left" Padding="6,3"
+                                        ToolTip="{loc:Translate 删除本机自定义内容并回到出厂规则；本机自建的规则会清空内容但保留绑定}"/>
                             </dxlc:LayoutItem>
                         </StackPanel>
                     </dxlc:LayoutItem>

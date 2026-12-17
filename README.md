@@ -413,10 +413,11 @@ WMI __InstanceCreationEvent / __InstanceDeletionEvent
 
 ### 7.2 规则页（`RuleEditorViewModel` + `RuleEditorView`）
 
-- 规则目录固定为 `AppContext.BaseDirectory/DeviceRules`（构建时由 csproj 从 `Assets/DeviceRules` 复制）。
-- 构造时扫描 `*.json`，文件名（不含扩展名）作为“设备类型”下拉选项，默认选中第一个。
-- 选中后反序列化（大小写不敏感、允许注释与尾逗号），`CurrentRule` 供界面分区绑定，自动应答同步到 `ObservableCollection<AutoReplyRule>` 并重排序号。
-- 支持新增/删除自动应答行（同时写回 `CurrentRule.AutoReplies`）。
+- 规则 = 一个 JSON 文件，文件名（不含扩展名）就是“设备类型”，也是端口绑定的规则名。
+- 两层存储（`RuleStore`）：出厂层 `AppContext.BaseDirectory/DeviceRules`（csproj 从 `Assets/DeviceRules` 复制，重装/升级会覆盖）；用户层 `%LocalAppData%\MultiSerialTool\Rules`（完整快照，同名优先，升级不丢）。下拉 = 两层合并去重，首项“（无规则）”表示该端口不解析、不应答。
+- **新建规则**（`设备信息 → 规则选择 → 新建`）：填名称，可选“参考现有规则”复制一份做起点 → 写用户层同名 JSON → 立即绑定当前端口并重挂该端口引擎。名称不能为空、不能含文件名非法字符、不能与已有规则同名。
+- 编辑即保存：`CurrentRule` 由 `DeviceRuleCache` 按名共享（绑定同名的端口共用一份实例，改一处全生效），行内改动经 500ms 防抖写回用户层。`恢复出厂` 删除用户层文件回到出厂层；自建规则没有出厂版本时改为清空内容、保留规则名与端口绑定。
+- 侧边栏「+」新增的自定义命令写入 `CurrentRule.Commands` 并立即落盘。端口未绑定规则时命令先留在侧边栏（橙色提示条：仅本次运行有效）；「存为规则」是**整体**动作：执行前弹窗列出条数与名称确认，新建弹窗里也会标出“将一并存入 N 条命令”。带着临时命令切换到已有规则会先确认。
 - 视图在**设计时**不创建 VM（`RuleEditorView.xaml.cs` 检查 `DesignerProperties.GetIsInDesignMode`），避免设计器宿主下扫描目录产生副作用。
 
 ### 7.3 图表页（`ChartView.xaml.cs`）

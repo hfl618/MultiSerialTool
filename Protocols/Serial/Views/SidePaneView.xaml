@@ -102,6 +102,23 @@
                             </DockPanel>
                         </Border>
 
+                        <!-- 未绑定规则提示：命令照常可加，但只在内存里，「存为规则」才落盘 -->
+                        <Border DockPanel.Dock="Top" Margin="6,0,6,4" Padding="6,3"
+                                Background="#FFF4E5" CornerRadius="3"
+                                Visibility="{Binding HasNoRule, Converter={StaticResource BoolToVis}}">
+                            <DockPanel LastChildFill="True">
+                                <Button DockPanel.Dock="Right"
+                                        Content="{loc:Translate 存为规则}"
+                                        Command="{Binding RuleEditor.NewRuleCommand}"
+                                        Padding="6,1" Margin="6,0,0,0"
+                                        VerticalAlignment="Center"
+                                        ToolTip="{loc:Translate 把当前侧边栏命令一并保存为新规则}"/>
+                                <TextBlock Text="{loc:Translate 未绑定规则：命令仅本次运行有效}"
+                                           FontSize="10" Foreground="#B25E00"
+                                           TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            </DockPanel>
+                        </Border>
+
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <ItemsControl ItemsSource="{Binding CommandItems}">
                                 <ItemsControl.ItemTemplate>

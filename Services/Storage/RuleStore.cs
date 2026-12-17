@@ -53,6 +53,9 @@ public static class RuleStore
     /// <summary>是否存在用户覆盖层（用于界面显示“已自定义”状态）</summary>
     public static bool HasOverride(string deviceType) => File.Exists(GetUserFile(deviceType));
 
+    /// <summary>是否存在出厂规则（用户自建规则没有出厂版本，恢复出厂时只能清空）</summary>
+    public static bool HasBuiltin(string deviceType) => File.Exists(GetBuiltinFile(deviceType));
+
     /// <summary>保存规则完整快照到用户覆盖层</summary>
     public static void Save(string deviceType, DeviceRuleSet rule)
     {

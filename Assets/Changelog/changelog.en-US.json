@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.1.3",
+    "date": "2026-12-17",
+    "notes": [
+      "Rule selection gains a New button: enter a name to create a rule and bind it to the current port right away, optionally copying the fields, charts and commands of an existing rule; the rule name is the file name, so empty names, duplicates and illegal file-name characters are rejected",
+      "Custom commands can now be added without a rule bound: they stay in the sidebar for the current session (an orange bar says they are not saved) and can still be sent, asserted and rotated",
+      "Add Save as Rule: the whole sidebar list is saved into a new rule after a confirmation listing the count and names, and the new-rule dialog states how many commands will be included",
+      "Reset to factory on a locally created rule now asks first and clears its content while keeping the rule name and port binding, instead of deleting the rule file",
+      "Switching from (No rule) to an existing rule while unsaved commands exist asks for confirmation first, so commands are no longer discarded silently",
+      "Chinese and English language packs updated, and the rule chapter of the README now documents the two-layer storage and the new-rule flow"
+    ]
+  },
+  {
     "version": "1.1.1",
     "date": "2026-12-11",
     "notes": [

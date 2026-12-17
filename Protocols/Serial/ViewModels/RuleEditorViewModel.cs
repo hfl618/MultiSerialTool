@@ -37,6 +37,9 @@ public class RuleEditorViewModel : ViewModelBase
     /// <summary>切换规则期间的抑制标记：同步刷新列表时不触发保存</summary>
     private bool _syncingRule;
 
+    /// <summary>新建规则后由本类主动改绑时的抑制标记：跳过“丢临时命令”二次确认</summary>
+    private bool _suppressDiscardPrompt;
+
     private string? _selectedDeviceType;
     /// <summary>
     /// 当前端口绑定的设备类型（规则下拉显示值）。
@@ -53,6 +56,27 @@ public class RuleEditorViewModel : ViewModelBase
             string target = value == DeviceRuleCache.None || string.IsNullOrWhiteSpace(value)
                 ? string.Empty
                 : value;
+
+            // 从“无规则”切到某条规则前：侧边栏里未保存的临时命令会被清掉，先让用户确认
+            if (!_suppressDiscardPrompt
+                && string.IsNullOrEmpty(_ruleName)
+                && target.Length > 0
+                && Workspace?.HasUnboundCommands == true)
+            {
+                var answer = DevExpress.Xpf.Core.DXMessageBox.Show(
+                    "侧边栏里有尚未保存到规则的自定义命令，切换规则会丢弃它们。\n是否继续？",
+                    "切换规则", System.Windows.MessageBoxButton.YesNo,
+                    System.Windows.MessageBoxImage.Warning);
+                if (answer != System.Windows.MessageBoxResult.Yes)
+                {
+                    // 回退下拉显示，端口绑定保持不变
+                    _syncingRule = true;
+                    _selectedDeviceType = DeviceRuleCache.None;
+                    _syncingRule = false;
+                    RaisePropertyChanged(nameof(SelectedDeviceType));
+                    return;
+                }
+            }
 
             if (_currentDevice is not null)
                 _currentDevice.RuleName = target;
@@ -101,6 +125,9 @@ public class RuleEditorViewModel : ViewModelBase
 
     /// <summary>新增一条自动应答规则</summary>
     public RelayCommand AddAutoReplyCommand { get; }
+
+    /// <summary>新建自定义规则（填写名称，可选复制现有规则，创建后绑定当前端口）</summary>
+    public RelayCommand NewRuleCommand { get; }
 
     /// <summary>删除选中的自动应答规则（顶部按钮）</summary>
     public RelayCommand DeleteAutoReplyCommand { get; }
@@ -238,6 +265,7 @@ public class RuleEditorViewModel : ViewModelBase
         AppPaths.EnsureDirectories();
 
         AddAutoReplyCommand = new RelayCommand(AddAutoReply);
+        NewRuleCommand = new RelayCommand(NewRule);
         DeleteAutoReplyCommand = new RelayCommand(DeleteAutoReply,
                                                   () => _selectedAutoReply is not null);
         DeleteRuleCommand = new RelayCommand<CommandRule>(DeleteRule);
@@ -388,6 +416,142 @@ public class RuleEditorViewModel : ViewModelBase
         foreach (var name in RuleStore.EnumerateNames())
             DeviceTypeOptions.Add(name);
     }
+
+    /// <summary>
+    /// 增量刷新规则下拉：不整体清空，避免清空瞬间把 SelectedItem 写回空、
+    /// 顺手把端口规则绑定清掉。刷新期间抑制回写，结束后按当前规则还原显示值。
+    /// </summary>
+    public void RefreshRuleNames()
+    {
+        var desired = new List<string> { DeviceRuleCache.None };
+        desired.AddRange(RuleStore.EnumerateNames());
+
+        _syncingRule = true;
+        try
+        {
+            foreach (var extra in DeviceTypeOptions
+                         .Where(o => !desired.Any(d => string.Equals(d, o, StringComparison.OrdinalIgnoreCase)))
+                         .ToList())
+            {
+                DeviceTypeOptions.Remove(extra);
+            }
+
+            for (var i = 0; i < desired.Count; i++)
+            {
+                if (DeviceTypeOptions.Any(o => string.Equals(o, desired[i], StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                DeviceTypeOptions.Insert(Math.Min(i, DeviceTypeOptions.Count), desired[i]);
+            }
+        }
+        finally
+        {
+            _selectedDeviceType = string.IsNullOrEmpty(_ruleName) ? DeviceRuleCache.None : _ruleName;
+            _syncingRule = false;
+            RaisePropertyChanged(nameof(SelectedDeviceType));
+        }
+    }
+
+    /// <summary>
+    /// 新建规则：弹窗填名称（可选复制现有规则）→ 落盘用户层 → 刷新下拉 → 绑定当前端口。
+    /// 端口未绑定规则时，侧边栏的临时命令是**整体**写入的，弹窗前后都会提示清楚。
+    /// </summary>
+    public void NewRule()
+    {
+        var existing = DeviceTypeOptions
+            .Where(n => !string.Equals(n, DeviceRuleCache.None, StringComparison.Ordinal))
+            .ToList();
+
+        var unbound = Workspace?.UnboundCommands ?? (IReadOnlyList<CommandRule>)Array.Empty<CommandRule>();
+
+        if (unbound.Count > 0)
+        {
+            string names = string.Join("、", unbound.Select(c =>
+                string.IsNullOrWhiteSpace(c.Name) ? "（未命名）" : c.Name));
+            if (names.Length > 80)
+                names = names[..80] + "…";
+
+            var answer = DevExpress.Xpf.Core.DXMessageBox.Show(
+                $"侧边栏当前 {unbound.Count} 条命令会整体保存进新规则：\n{names}\n\n是否继续？",
+                "存为规则", System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Question);
+            if (answer != System.Windows.MessageBoxResult.Yes)
+                return;
+        }
+
+        var dialog = new NewRuleWindow(existing, unbound.Count)
+        {
+            Owner = System.Windows.Application.Current?.MainWindow
+        };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        string name = dialog.RuleName;
+        DeviceRuleSet rule;
+        if (!string.IsNullOrEmpty(dialog.TemplateName))
+        {
+            var template = DeviceRuleCache.Get(dialog.TemplateName);
+            rule = template is null ? new DeviceRuleSet() : Clone(template);
+        }
+        else
+        {
+            rule = new DeviceRuleSet();
+        }
+
+        rule.DeviceType = name;
+
+        // 未绑定规则时侧边栏里的临时命令随新规则一起落盘，避免刚填好的命令白白丢掉
+        if (unbound.Count > 0)
+        {
+            rule.Commands.AddRange(unbound);
+            for (var i = 0; i < rule.Commands.Count; i++)
+                rule.Commands[i].Index = i + 1;
+        }
+
+        RuleStore.Save(name, rule);
+        // 先把实例放进缓存：端口挂载时直接拿到这份，避免再读一次文件
+        DeviceRuleCache.Replace(name, rule);
+        RefreshRuleNames();
+
+        if (_currentDevice is not null)
+        {
+            // 写回端口绑定：串口表的“规则”列、引擎重挂与侧边栏命令列表都会跟着刷新
+            // （临时命令已写进新规则，这里不需要再问“是否丢弃”）
+            _suppressDiscardPrompt = true;
+            try
+            {
+                SelectedDeviceType = name;
+            }
+            finally
+            {
+                _suppressDiscardPrompt = false;
+            }
+            DevExpress.Xpf.Core.DXMessageBox.Show(
+                $"已新建规则「{name}」并绑定到 {_currentDevice.Name}。",
+                "新建规则", System.Windows.MessageBoxButton.OK,
+                System.Windows.MessageBoxImage.Information);
+        }
+        else
+        {
+            DevExpress.Xpf.Core.DXMessageBox.Show(
+                $"已新建规则「{name}」。选中端口后在该端口的设备类型中选择它即可使用。",
+                "新建规则", System.Windows.MessageBoxButton.OK,
+                System.Windows.MessageBoxImage.Information);
+        }
+
+        RaisePropertyChanged(nameof(HasUserOverride));
+        ResetCommand.RaiseCanExecuteChanged();
+        SaveCommand.RaiseCanExecuteChanged();
+        ExportCommand.RaiseCanExecuteChanged();
+
+        LogService.Current.Info("Rule", $"新建规则：{name}（来源：{dialog.TemplateName ?? "空白"}）");
+    }
+
+    /// <summary>按 JSON 往返做深拷贝，运行期状态（命中数、选中态）不会被带过去</summary>
+    private static DeviceRuleSet Clone(DeviceRuleSet source)
+        => System.Text.Json.JsonSerializer.Deserialize<DeviceRuleSet>(
+               System.Text.Json.JsonSerializer.Serialize(source, JsonFile.Options), JsonFile.Options)
+           ?? new DeviceRuleSet();
 
     /// <summary>把当前规则的自动应答项（Mode=auto/both）同步到表格集合并重排序号</summary>
     private void SyncAutoReplyRules()
@@ -578,6 +742,26 @@ public class RuleEditorViewModel : ViewModelBase
             return;
 
         _saveTimer.Stop();
+
+        // 用户自建的规则没有出厂版本：删除文件等于把规则连同自定义命令一起抹掉，
+        // 这里改为清空内容但保留规则名与端口绑定，并先让用户确认。
+        if (!RuleStore.HasBuiltin(_ruleName))
+        {
+            var answer = DevExpress.Xpf.Core.DXMessageBox.Show(
+                $"「{_ruleName}」是本机自建的规则，没有出厂版本。\n继续将清空它的全部字段、图表与命令（不可恢复），是否继续？",
+                "清空规则", System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Warning);
+            if (answer != System.Windows.MessageBoxResult.Yes)
+                return;
+
+            var empty = new DeviceRuleSet { DeviceType = _ruleName };
+            RuleStore.Save(_ruleName, empty);
+            DeviceRuleCache.Replace(_ruleName, empty);
+            ApplyRule(_currentDevice);
+            LogService.Current.Info("Rule", $"自建规则已清空：{_ruleName}");
+            return;
+        }
+
         RuleStore.Reset(_ruleName);
         DeviceRuleCache.Replace(_ruleName, RuleStore.LoadBuiltin(_ruleName));
         ApplyRule(_currentDevice);
