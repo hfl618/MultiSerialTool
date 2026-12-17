@@ -6,6 +6,9 @@
              xmlns:local="clr-namespace:MultiSerialTool.Views"
              mc:Ignorable="d"
              d:DesignHeight="450" d:DesignWidth="800">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+    </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Disabled"
                   HorizontalScrollBarVisibility="Auto">
         <Grid Margin="24">
@@ -22,7 +25,7 @@
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0"
-                           Text="测试任务："
+                           Text="测试计划："
                            VerticalAlignment="Center"
                            Margin="0,0,8,0"/>
                 <ComboBox Grid.Column="1"
@@ -50,7 +53,7 @@
                         Width="100"
                         Height="34"
                         Margin="16,0,8,0"
-                        Content="下一步"
+                        Content="{Binding NextButtonText}"
                         Command="{Binding NextCommand}"/>
                 <Button Grid.Column="2"
                         Width="100"
@@ -66,6 +69,28 @@
                            Foreground="#C62828"
                            TextWrapping="Wrap"
                            Text="{Binding LastExportPath, TargetNullValue=''}"/>
+                <StackPanel Orientation="Horizontal"
+                            Margin="0,8,0,0"
+                            Visibility="{Binding IsWaitingInput, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding InputLabel}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,8,0"/>
+                    <TextBox Width="160"
+                             Height="28"
+                             VerticalContentAlignment="Center"
+                             Text="{Binding InputText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock Text="{Binding InputUnit}"
+                               VerticalAlignment="Center"
+                               Margin="6,0,0,0"/>
+                    <Button Content="确定"
+                            Width="70"
+                            Height="28"
+                            Margin="10,0,0,0"
+                            Command="{Binding SubmitInputCommand}"/>
+                </StackPanel>
+                <TextBlock Text="{Binding InputError}"
+                           Foreground="#C62828"
+                           Margin="0,4,0,0"/>
             </StackPanel>
 
             <Border Grid.Row="3"

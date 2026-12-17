@@ -120,6 +120,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         _workspace.FieldRequested += OnFieldRequested;
         _workspace.RecordSaveRequested += OnRecordSaveRequested;
         TestCommandRelay.Current.CommandRequested += OnTestCommandRequested;
+        TestFlowService.Current.CommandSender = ExecuteFlowCommand;
 
         // 语言切换时刷新动态文本（异常保护，避免通知失败影响其他订阅者）
         LocalizationService.Instance.PropertyChanged += OnLanguageChanged;
@@ -275,6 +276,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         }
 
         TestSessionService.Current.Stop(device);
+        TestFlowService.Current.OnDeviceDisconnected(device);
         device.ErrorMessage = null;
         device.State = DeviceState.Disconnected;
 
@@ -398,8 +400,9 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         _groupers[device.Name] = grouper;
 
         // 规则执行引擎：按本端口绑定的规则工作，待发帧写回本连接
+        var rule = DeviceRuleCache.Get(device.RuleName);
         var engine = new RuleExecutionEngine();
-        engine.UpdateRule(DeviceRuleCache.Get(device.RuleName));
+        engine.UpdateRule(rule);
         engine.FrameReady += frameHex => OnEngineFrameReady(device, version, frameHex);
         _engines[device.Name] = engine;
 
@@ -431,7 +434,8 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
             // 登记自动重连标识，拔出后同设备再插入时自动重连
             _reconnectKeys.Add(ReconnectKey(device));
             _lastFailureAt.Remove(device.Name);
-            LogService.Current.Info("Serial", $"{device.Name} 已连接，波特率 {connection.BaudRate}");
+            LogService.Current.Info("Serial",
+                $"{device.Name} 已连接，波特率 {connection.BaudRate}，规则 {(string.IsNullOrWhiteSpace(device.RuleName) ? "（无）" : device.RuleName)}");
 
             // 新会话必须在初始查询前建立，保证完整记录上电后的全部收发
             TestSessionService.Current.Start(device);
@@ -439,6 +443,9 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
             // 连接成功后按规则下发初始查询帧
             if (_engines.TryGetValue(device.Name, out var connectedEngine))
                 connectedEngine.RunInitialQueries();
+
+            // 规则配置了通用测试流程时自动启动（查 UUID → 查 APN → 校准 → 输入 → 存表）
+            TestFlowService.Current.OnDeviceConnected(device, rule);
         }
         catch (Exception ex)
         {
@@ -495,6 +502,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         device.State = DeviceState.Error;
         _lastFailureAt[device.Name] = DateTime.Now;
         TestSessionService.Current.Stop(device);
+        TestFlowService.Current.OnDeviceDisconnected(device);
         LogService.Current.Error("Serial", $"{device.Name} 运行异常：{ex.Message}");
 
         // 物理拔线时端口已不在系统枚举中，设备行将被热插拔刷新移除，不弹窗；
@@ -530,6 +538,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         device.ErrorMessage = null;
         device.State = DeviceState.Disconnected;
         TestSessionService.Current.Stop(device);
+        TestFlowService.Current.OnDeviceDisconnected(device);
         // 用户手动断开：取消自动重连登记，再次插入不再自动连接
         _reconnectKeys.Remove(ReconnectKey(device));
         LogService.Current.Info("Serial", $"{device.Name} 已断开");
@@ -687,6 +696,9 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         // 执行引擎：offset 解析取主帧字节，regex 解析取合并文本；应答经 FrameReady 回调写出
         engine.ProcessRx(group.PrimaryBytes, group.CombinedHex, group.CombinedText);
 
+        // 通用测试流程：缓存解析值与接收日志，供步骤列取值
+        TestFlowService.Current.OnRxGroup(device, group, engine.ParsedValues, engine.ParsedTexts);
+
         // 学习模式：本端口刚发出的命令，其返回帧录成自动应答
         _workspace.TryLearnReply(device, group.CombinedHex);
 
@@ -794,6 +806,18 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     {
         if (!_workspace.ExecuteCommandByName(commandName))
             LogService.Current.Warn("Production", $"未找到可执行测试命令：{commandName}");
+    }
+
+    /// <summary>通用测试流程命令发送：切到目标设备后复用工作区命令执行与断言。</summary>
+    private bool ExecuteFlowCommand(SerialDeviceInfo device, string commandName)
+    {
+        if (device.State != DeviceState.Connected)
+            return false;
+
+        if (!ReferenceEquals(_selectedDevice, device))
+            SelectedDevice = device;
+
+        return _workspace.ExecuteCommandByName(commandName);
     }
 
     /// <summary>
@@ -979,6 +1003,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
                 }
                 RemoveFraming(existing.Name);
                 RemoveEngine(existing.Name);
+                TestFlowService.Current.OnDeviceDisconnected(existing);
                 Devices.Remove(existing);
             }
 

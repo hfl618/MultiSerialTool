@@ -31,6 +31,121 @@ public class DeviceRuleSet
 
     /// <summary>预览样例（收发原始数据）</summary>
     public SampleRule? Sample { get; set; }
+
+    /// <summary>通用测试流程（连接后自动执行命令、等待人工输入、按列存入 CSV）</summary>
+    public TestFlowRule? TestFlow { get; set; }
+
+    /// <summary>可选测试计划列表（模板 JSON 可配置多个；为空时兼容使用 TestFlow）</summary>
+    public List<TestFlowRule> TestPlans { get; set; } = new();
+
+    /// <summary>取得可用测试计划：优先 TestPlans，兼容旧的单个 TestFlow</summary>
+    public IReadOnlyList<TestFlowRule> GetTestPlans()
+    {
+        var plans = new List<TestFlowRule>();
+        if (TestPlans is not null)
+        {
+            foreach (var plan in TestPlans)
+                if (plan is { Enabled: true })
+                    plans.Add(plan);
+        }
+        if (plans.Count == 0 && TestFlow is { Enabled: true })
+            plans.Add(TestFlow);
+        return plans;
+    }
+}
+
+/// <summary>
+/// 通用测试流程配置：步骤按顺序执行，支持发送规则命令并等待断言结果、
+/// 输入步骤、保存步骤；输出列与去重键均在规则 JSON 中定义。
+/// 计量值测试只是本流程的一个模板实例，其他测试可复用同一引擎。
+/// </summary>
+public class TestFlowRule
+{
+    /// <summary>是否启用</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>连接成功后是否自动开始</summary>
+    public bool AutoStartOnConnect { get; set; } = true;
+
+    /// <summary>界面标题</summary>
+    public string Title { get; set; } = "测试流程";
+
+    /// <summary>输出 CSV 文件名（相对 Data/Production 目录）</summary>
+    public string OutputFile { get; set; } = "测试流程.csv";
+
+    /// <summary>去重键列名；按这些列的组合判断是否为同一台设备同一端口</summary>
+    public List<string> DedupBy { get; set; } = new();
+
+    /// <summary>步骤列表</summary>
+    public List<TestFlowStepRule> Steps { get; set; } = new();
+
+    /// <summary>输出 CSV 列定义（表头顺序即写入顺序）</summary>
+    public List<TestFlowColumnRule> Columns { get; set; } = new();
+}
+
+/// <summary>通用测试流程的一个步骤</summary>
+public class TestFlowStepRule
+{
+    /// <summary>步骤显示名称</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>步骤类型：command（发送命令并等待结果）/ input（采集输入）/ save（保存 CSV）</summary>
+    public string Type { get; set; } = "command";
+
+    /// <summary>command：规则中 Commands 的名称（大小写不敏感）</summary>
+    public string? Command { get; set; }
+
+    /// <summary>input：值在列定义中的引用键</summary>
+    public string? InputKey { get; set; }
+
+    /// <summary>input：输入框标签</summary>
+    public string? Label { get; set; }
+
+    /// <summary>input：单位</summary>
+    public string? Unit { get; set; }
+
+    /// <summary>input：默认值</summary>
+    public string? Default { get; set; }
+
+    /// <summary>input：最小值（含）</summary>
+    public double? Min { get; set; }
+
+    /// <summary>input：最大值（含）</summary>
+    public double? Max { get; set; }
+
+    /// <summary>input：是否必填（默认 true）</summary>
+    public bool Required { get; set; } = true;
+
+    /// <summary>
+    /// input：数据来源，manual 为当前手动输入；
+    /// 后续接入仪器/自动采集时在此扩展新来源，流程引擎无需改动。
+    /// </summary>
+    public string InputSource { get; set; } = "manual";
+}
+
+/// <summary>输出 CSV 的一列定义</summary>
+public class TestFlowColumnRule
+{
+    /// <summary>CSV 表头</summary>
+    public string Header { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 取值来源：
+    /// field:key（解析文本/展示值）、value:key（数值，按 Format 格式化）、
+    /// input:key（人工输入）、rxlog:regex（最新匹配的接收日志文本）、
+    /// accuracy:测量列:实际列（相对误差百分比）、formula:表达式（引用 {input:key}/{value:key}/{column:表头}）、
+    /// time（保存时间）、port（端口名）、literal:文本。
+    /// </summary>
+    public string Source { get; set; } = string.Empty;
+
+    /// <summary>数值/时间格式（如 0.00、yyyy-MM-dd HH:mm:ss）</summary>
+    public string? Format { get; set; }
+
+    /// <summary>前缀，支持 {time:格式}、{port} 占位符（rxlog 列的 {time} 为匹配日志时间）</summary>
+    public string? Prefix { get; set; }
+
+    /// <summary>后缀，占位符规则同 Prefix</summary>
+    public string? Suffix { get; set; }
 }
 
 /// <summary>快捷发送规则：侧边栏按钮，可挂预期应答做通过/失败判定</summary>

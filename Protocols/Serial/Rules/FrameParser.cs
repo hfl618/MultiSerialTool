@@ -37,6 +37,8 @@ public static class FrameParser
             return rule.Type.ToLowerInvariant() switch
             {
                 "regex" => ParseRegex(rule, asciiText),
+                "hex" => ParseHex(rule, frame),
+                "ascii" => ParseAscii(rule, frame),
                 _ => ParseOffset(rule, frame)
             };
         }
@@ -62,6 +64,37 @@ public static class FrameParser
             return new ParsedValue(null, token);
 
         return new ParsedValue(ApplyScale(rule, v), ApplyEnum(rule, v));
+    }
+
+    /// <summary>hex：按偏移截取字节并输出大写 HEX 文本（无数值）</summary>
+    private static ParsedValue ParseHex(ParseRule rule, byte[] frame)
+    {
+        if (rule.Offset is null || rule.Length is null)
+            return ParsedValue.Fail;
+
+        int offset = rule.Offset.Value;
+        int length = rule.Length.Value;
+        if (offset < 0 || length <= 0 || offset + length > frame.Length)
+            return ParsedValue.Fail;
+
+        return new ParsedValue(null, Convert.ToHexString(frame, offset, length));
+    }
+
+    /// <summary>ascii：按偏移截取字节并按 ASCII 文本输出（去除尾部 \0 与空白）</summary>
+    private static ParsedValue ParseAscii(ParseRule rule, byte[] frame)
+    {
+        if (rule.Offset is null || rule.Length is null)
+            return ParsedValue.Fail;
+
+        int offset = rule.Offset.Value;
+        int length = rule.Length.Value;
+        if (offset < 0 || length <= 0 || offset + length > frame.Length)
+            return ParsedValue.Fail;
+
+        string text = System.Text.Encoding.ASCII
+            .GetString(frame, offset, length)
+            .TrimEnd('\0', ' ', '\r', '\n');
+        return new ParsedValue(null, text);
     }
 
     /// <summary>offset/modbus：按偏移取字节并按类型解释</summary>

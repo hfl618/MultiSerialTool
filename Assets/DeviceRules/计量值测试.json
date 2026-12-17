@@ -1,0 +1,162 @@
+{
+  "deviceType": "计量值测试",
+  "fields": [],
+  "charts": [
+    {
+      "key": "uuid",
+      "label": "UUID",
+      "parse": {
+        "type": "hex",
+        "offset": 9,
+        "length": 8,
+        "frameFilter": "53 57 49 4F 54 54 13 81 0B ?? ?? ?? ?? ?? ?? ?? ?? ?? ??"
+      }
+    },
+    {
+      "key": "apn",
+      "label": "APN",
+      "parse": {
+        "type": "ascii",
+        "offset": 9,
+        "length": 12,
+        "frameFilter": "53 57 49 4F 54 54 17 81 0F ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??"
+      }
+    },
+    {
+      "key": "cal_voltage",
+      "label": "电压",
+      "parse": {
+        "type": "regex",
+        "pattern": "Voltage\\s*=\\s*([\\d.]+)"
+      }
+    },
+    {
+      "key": "cal_current",
+      "label": "电流",
+      "parse": {
+        "type": "regex",
+        "pattern": "Current\\s*=\\s*([\\d.]+)"
+      }
+    },
+    {
+      "key": "cal_power",
+      "label": "功率",
+      "parse": {
+        "type": "regex",
+        "pattern": "Power\\s*=\\s*([\\d.]+)"
+      }
+    }
+  ],
+  "commands": [
+    {
+      "index": 1,
+      "mode": "manual",
+      "enabled": true,
+      "name": "查UUID",
+      "group": "计量值测试",
+      "txFrame": "53 57 49 4F 54 54 0C 01 04 00 [UDSUM] [SUM]",
+      "format": "hex",
+      "append": "none",
+      "repeat": 1,
+      "intervalMs": 100,
+      "expect": {
+        "matchMode": "mask",
+        "expected": "53 57 49 4F 54 54 13 81 0B ?? ?? ?? ?? ?? ?? ?? ?? ?? ??",
+        "timeoutMs": 1000,
+        "asserts": []
+      }
+    },
+    {
+      "index": 2,
+      "mode": "manual",
+      "enabled": true,
+      "name": "查APN",
+      "group": "计量值测试",
+      "txFrame": "53 57 49 4F 54 54 0C 01 04 01 [UDSUM] [SUM]",
+      "format": "hex",
+      "append": "none",
+      "repeat": 1,
+      "intervalMs": 100,
+      "expect": {
+        "matchMode": "mask",
+        "expected": "53 57 49 4F 54 54 17 81 0F ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??",
+        "timeoutMs": 1000,
+        "asserts": []
+      }
+    },
+    {
+      "index": 3,
+      "mode": "manual",
+      "enabled": false,
+      "name": "校准",
+      "group": "计量值测试",
+      "remark": "模板占位：请把 txFrame 填成实际校准命令（SWIOTT 帧可用 [UDSUM] [SUM] 占位符），并按实际返回修改 expect/asserts 区间与解析字段",
+      "txFrame": "",
+      "format": "hex",
+      "append": "none",
+      "repeat": 1,
+      "intervalMs": 100,
+      "expect": {
+        "matchMode": "regex",
+        "expected": "Voltage\\s*=[\\s\\S]*?Power\\s*=",
+        "timeoutMs": 5000,
+        "asserts": [
+          { "source": "cal_voltage", "op": "range", "min": 200, "max": 240 },
+          { "source": "cal_current", "op": "range", "min": 0.5, "max": 1.5 },
+          { "source": "cal_power", "op": "range", "min": 180, "max": 210 }
+        ]
+      }
+    }
+  ],
+  "testPlans": [
+  {
+    "enabled": true,
+    "autoStartOnConnect": true,
+    "title": "计量值测试",
+    "outputFile": "计量值测试.csv",
+    "dedupBy": [ "ID", "端口" ],
+    "steps": [
+      { "name": "查 UUID", "type": "command", "command": "查UUID" },
+      { "name": "查 APN", "type": "command", "command": "查APN" },
+      { "name": "校准", "type": "command", "command": "校准" },
+      {
+        "name": "输入万用表 0~10V 电压",
+        "type": "input",
+        "inputKey": "voltage_0_10",
+        "label": "万用表 0~10V 电压",
+        "unit": "V",
+        "inputSource": "manual"
+      },
+      {
+        "name": "输入功率实际值",
+        "type": "input",
+        "inputKey": "actual_power",
+        "label": "功率实际值",
+        "unit": "W",
+        "inputSource": "manual"
+      },
+      { "name": "保存记录", "type": "save" }
+    ],
+    "columns": [
+      { "header": "ID", "source": "field:uuid" },
+      {
+        "header": "电参数日志读取数据",
+        "source": "rxlog:Voltage\\s*=[\\s\\S]*?Power\\s*=",
+        "prefix": "[{time:yyyy-MM-dd HH:mm:ss.fff}]: "
+      },
+      { "header": "0~10V", "source": "input:voltage_0_10" },
+      { "header": "功率实际值", "source": "input:actual_power" },
+      { "header": "计量值-电压", "source": "value:cal_voltage", "format": "0.00" },
+      { "header": "计量值-电流", "source": "value:cal_current", "format": "0.00" },
+      { "header": "计量值-功率", "source": "value:cal_power", "format": "0.00" },
+      { "header": "精度", "source": "accuracy:计量值-功率:功率实际值", "format": "0.####" },
+      { "header": "记录时间", "source": "time", "format": "yyyy-MM-dd HH:mm:ss" },
+      { "header": "端口", "source": "port" }
+    ]
+  }
+  ],
+  "sample": {
+    "request": "53 57 49 4F 54 54 0C 01 04 00 05 00",
+    "response": "53 57 49 4F 54 54 13 81 0B CA 5A 88 E1 EA F0 3C 2D 5C B5"
+  }
+}

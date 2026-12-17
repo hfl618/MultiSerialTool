@@ -13,6 +13,8 @@ namespace MultiSerialTool.ViewModels;
 /// </summary>
 public sealed class DevicePanelViewModel : ViewModelBase
 {
+    private string _currentPath = ProductionRecordService.TablePath;
+
     /// <summary>测试数据表（GridControl 绑定其 DefaultView）</summary>
     public DataTable ProductionTable { get; } = CreateEmptyTable();
 
@@ -20,22 +22,32 @@ public sealed class DevicePanelViewModel : ViewModelBase
     {
         Reload();
         ProductionRecordService.Current.RecordAppended += OnRecordAppended;
+        TestFlowService.Current.RecordSaved += OnFlowRecordSaved;
     }
 
-    /// <summary>记录追加回调：切回 UI 线程重新加载</summary>
-    private void OnRecordAppended(string _)
+    /// <summary>产线记录保存后切回 UI 线程加载生产记录 CSV</summary>
+    private void OnRecordAppended(string path) => DispatchReload(path);
+
+    /// <summary>通用测试流程保存后加载对应结果 CSV（如计量值测试.csv）</summary>
+    private void OnFlowRecordSaved(string path) => DispatchReload(path);
+
+    private void DispatchReload(string path)
     {
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.CheckAccess())
-            Reload();
+            Reload(path);
         else
-            dispatcher.BeginInvoke(new Action(Reload));
+            dispatcher.BeginInvoke(new Action(() => Reload(path)));
     }
 
-    /// <summary>从全局 CSV 重新读取到 DataTable</summary>
-    public void Reload()
+    /// <summary>从当前 CSV 重新读取到 DataTable</summary>
+    public void Reload() => Reload(_currentPath);
+
+    /// <summary>切换到指定 CSV 并重新读取到 DataTable</summary>
+    public void Reload(string path)
     {
-        var loaded = LoadCsv(ProductionRecordService.TablePath);
+        _currentPath = string.IsNullOrWhiteSpace(path) ? ProductionRecordService.TablePath : path;
+        var loaded = LoadCsv(_currentPath);
 
         ProductionTable.Rows.Clear();
         ProductionTable.Columns.Clear();
@@ -63,7 +75,7 @@ public sealed class DevicePanelViewModel : ViewModelBase
 
         var header = SplitCsvLine(lines[0]);
         foreach (var col in header)
-            table.Columns.Add(col.Trim(), typeof(string));
+            table.Columns.Add(CsvCell.NormalizeTextCell(col).Trim(), typeof(string));
 
         for (int i = 1; i < lines.Length; i++)
         {
@@ -72,7 +84,7 @@ public sealed class DevicePanelViewModel : ViewModelBase
             var fields = SplitCsvLine(lines[i]);
             var row = table.NewRow();
             for (int c = 0; c < table.Columns.Count && c < fields.Count; c++)
-                row[c] = fields[c];
+                row[c] = CsvCell.NormalizeTextCell(fields[c]);
             table.Rows.Add(row);
         }
 

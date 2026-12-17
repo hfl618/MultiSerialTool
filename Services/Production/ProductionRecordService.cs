@@ -151,11 +151,6 @@ public sealed class ProductionRecordService
         yield return sb.ToString();
     }
 
-    /// <summary>RFC 4180 转义</summary>
-    private static string Escape(string value)
-    {
-        if (value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
-        return value;
-    }
+    /// <summary>RFC 4180 转义（含超 8 位数字的 Excel 文本保护）</summary>
+    private static string Escape(string value) => CsvCell.Escape(value);
 }

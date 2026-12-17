@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using MultiSerialTool.Services.Production;
 
 namespace MultiSerialTool.Services;
 
@@ -46,12 +47,6 @@ public static class CsvExporter
         return Escape(text);
     }
 
-    /// <summary>含逗号、引号或换行时用双引号包裹，内部引号双写</summary>
-    private static string Escape(string value)
-    {
-        if (value.Contains(',') || value.Contains('"') || value.Contains('\n') || value.Contains('\r'))
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
-
-        return value;
-    }
+    /// <summary>RFC 4180 转义（含超 8 位数字的 Excel 文本保护）</summary>
+    private static string Escape(string value) => CsvCell.Escape(value);
 }

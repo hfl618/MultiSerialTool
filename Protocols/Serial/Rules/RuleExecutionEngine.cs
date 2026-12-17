@@ -43,6 +43,9 @@ public sealed class RuleExecutionEngine
     /// <summary>最新解析值：Key → 数值（断言器与图表共用，仅内存）</summary>
     public Dictionary<string, double?> ParsedValues { get; } = new();
 
+    /// <summary>最新解析文本：Key → 展示文本/HEX/ASCII（流程列取值与界面共用，仅内存）</summary>
+    public Dictionary<string, string> ParsedTexts { get; } = new();
+
     /// <summary>帧待发送事件：参数为发送载荷（HEX 或 ASCII）</summary>
     public event Action<SerialTxPayload>? FrameReady;
 
@@ -115,10 +118,13 @@ public sealed class RuleExecutionEngine
             if (parsed.Numeric is not null)
             {
                 ParsedValues[field.Key] = parsed.Numeric;
+                ParsedTexts[field.Key] = parsed.Display
+                    ?? parsed.Numeric.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
                 UpdateRow(field.Key, field.Parse?.Unit, parsed);
             }
             else if (parsed.Display is not null)
             {
+                ParsedTexts[field.Key] = parsed.Display;
                 UpdateRowText(field.Key, parsed.Display);
             }
         }
@@ -127,7 +133,15 @@ public sealed class RuleExecutionEngine
         {
             var parsed = FrameParser.Parse(chart.Parse, frame, text);
             if (parsed.Numeric is not null)
+            {
                 ParsedValues[chart.Key] = parsed.Numeric;
+                ParsedTexts[chart.Key] = parsed.Display
+                    ?? parsed.Numeric.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else if (parsed.Display is not null)
+            {
+                ParsedTexts[chart.Key] = parsed.Display;
+            }
         }
     }
 

@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using MultiSerialTool.Protocols.Serial;
 using MultiSerialTool.Services;
+using MultiSerialTool.Services.Production;
 using MultiSerialTool.Services.Storage;
 using MultiSerialTool.Services.Update;
 
@@ -184,7 +185,11 @@ else
                 if (cmd.IntervalMs < 0) badCmds.Add($"{label}:IntervalMs={cmd.IntervalMs}");
 
                 if (string.IsNullOrWhiteSpace(cmd.TxFrame))
-                    badCmds.Add($"{label}:TxFrame 为空");
+                {
+                    // 停用命令允许留空，作为模板占位（例如待填写的校准命令）
+                    if (cmd.Enabled)
+                        badCmds.Add($"{label}:TxFrame 为空");
+                }
                 else if (cmd.Format == "hex")
                 {
                     var tokens = Tokens(ChecksumEncoder.EncodeHex(cmd.TxFrame));
@@ -570,6 +575,263 @@ try
 finally
 {
     try { Directory.Delete(updateDir, true); } catch { }
+}
+
+// ================= G. 通用测试流程与计量值模板 =================
+Console.WriteLine();
+Console.WriteLine("=== G. 通用测试流程与计量值模板 ===");
+{
+    var uuidResp = Convert.FromHexString("5357494F545413810BCA5A88E1EAF03C2D5CB5");
+    var uuidParse = new ParseRule
+    {
+        Type = "hex", Offset = 9, Length = 8,
+        FrameFilter = "53 57 49 4F 54 54 13 81 0B ?? ?? ?? ?? ?? ?? ?? ?? ?? ??"
+    };
+    var uuidVal = FrameParser.Parse(uuidParse, uuidResp, "");
+    Check("解析-hex 按偏移取 UUID", uuidVal.Display == "CA5A88E1EAF03C2D", uuidVal.Display ?? "null");
+
+    var apnResp = Convert.FromHexString("5357494F545417810F696F742E316E63652E6E6574E6CD");
+    var apnParse = new ParseRule
+    {
+        Type = "ascii", Offset = 9, Length = 12,
+        FrameFilter = "53 57 49 4F 54 54 17 81 0F ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??"
+    };
+    var apnVal = FrameParser.Parse(apnParse, apnResp, "");
+    Check("解析-ascii 按偏移取 APN", apnVal.Display == "iot.1nce.net", apnVal.Display ?? "null");
+
+    const string calText =
+        "Voltage = 220.00, Current = 0.89, Power = 195.41, Total energy = 133.03, Energy address = 836";
+    var powerVal = FrameParser.Parse(
+        new ParseRule { Type = "regex", Pattern = @"Power\s*=\s*([\d.]+)" },
+        Array.Empty<byte>(), calText);
+    Check("解析-regex 校准功率",
+        powerVal.Numeric is not null && Math.Abs(powerVal.Numeric.Value - 195.41) < 1e-9,
+        powerVal.Numeric?.ToString() ?? "null");
+
+    Check("CSV-超 8 位数字转文本公式",
+        CsvCell.Escape("123456789") == "\"=\"\"123456789\"\"\"",
+        CsvCell.Escape("123456789"));
+    Check("CSV-8 位数字保持原样", CsvCell.Escape("12345678") == "12345678", CsvCell.Escape("12345678"));
+    Check("CSV-长数字文本还原", CsvCell.NormalizeTextCell("=\"123456789\"") == "123456789");
+
+    var flowDir = Path.Combine(Path.GetTempPath(), "MultiSerialToolTests", Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(flowDir);
+    try
+    {
+        var flowPath = Path.Combine(flowDir, "计量值测试.csv");
+        var headers = new[] { "ID", "电参数日志读取数据", "0~10V", "功率实际值", "精度", "记录时间", "端口" };
+        var row1 = new Dictionary<string, string>
+        {
+            ["ID"] = "1234567890123456",
+            ["电参数日志读取数据"] = "[2026-05-09 16:46:38.198]: Voltage = 220.00, Current = 0.89, Power = 195.41",
+            ["0~10V"] = "10.04",
+            ["功率实际值"] = "195.3",
+            ["精度"] = "0.0563%",
+            ["记录时间"] = "2026-05-09 16:46:38",
+            ["端口"] = "COM9"
+        };
+        TestFlowCsvStore.Upsert(flowPath, headers, row1, new[] { "ID", "端口" });
+        string text1 = File.ReadAllText(flowPath, Encoding.UTF8);
+        Check("流程CSV-长数字写入文本公式",
+            text1.Contains("\"=\"\"1234567890123456\"\"\""),
+            text1.Split('\n').ElementAtOrDefault(1) ?? "空");
+        Check("流程CSV-表头正确",
+            text1.Split('\n')[0].Trim() == string.Join(",", headers),
+            text1.Split('\n')[0]);
+
+        var row2 = new Dictionary<string, string>(row1)
+        {
+            ["0~10V"] = "10.06",
+            ["功率实际值"] = "195.2",
+            ["精度"] = "0.1025%",
+            ["记录时间"] = "2026-05-10 09:00:00"
+        };
+        TestFlowCsvStore.Upsert(flowPath, headers, row2, new[] { "ID", "端口" });
+        TestFlowCsvStore.Read(flowPath, out _, out var rows);
+        Check("流程CSV-同设备同端口去重", rows.Count == 1, $"行数={rows.Count}");
+        Check("流程CSV-保留最新记录",
+            rows.Count == 1 && rows[0]["0~10V"] == "10.06" && rows[0]["记录时间"] == "2026-05-10 09:00:00",
+            rows.Count == 0 ? "空" : $"{rows[0]["0~10V"]} / {rows[0]["记录时间"]}");
+        Check("流程CSV-读回长数字还原",
+            rows.Count == 1 && rows[0]["ID"] == "1234567890123456");
+
+        var rowOtherPort = new Dictionary<string, string>(row2) { ["端口"] = "COM10" };
+        TestFlowCsvStore.Upsert(flowPath, headers, rowOtherPort, new[] { "ID", "端口" });
+        TestFlowCsvStore.Read(flowPath, out _, out var rows2);
+        Check("流程CSV-不同端口保留独立行", rows2.Count == 2, $"行数={rows2.Count}");
+    }
+    finally
+    {
+        try { Directory.Delete(flowDir, true); } catch { }
+    }
+
+    // 测试计划目录：testPlans 支持多计划，过滤停用项，可切换选择
+    var multiPlanRule = new DeviceRuleSet
+    {
+        DeviceType = "MultiPlan",
+        TestPlans =
+        {
+            new TestFlowRule { Title = "计划A", Enabled = true },
+            new TestFlowRule { Title = "计划B", Enabled = false },
+            new TestFlowRule { Title = "计划C", Enabled = true }
+        }
+    };
+    var planList = multiPlanRule.GetTestPlans();
+    Check("测试计划-多计划过滤停用项",
+        planList.Count == 2 && planList[0].Title == "计划A" && planList[1].Title == "计划C",
+        string.Join(",", planList.Select(p => p.Title)));
+    TestFlowService.Current.ConfigurePlans(multiPlanRule);
+    TestFlowService.Current.SelectPlan("计划C");
+    Check("测试计划-选择切换生效",
+        TestFlowService.Current.SelectedPlanTitle == "计划C",
+        TestFlowService.Current.SelectedPlanTitle);
+
+    // 流程引擎端到端：模拟两条命令应答、人工输入与保存
+    string e2eFileName = "flow_e2e_" + Guid.NewGuid().ToString("N")[..8] + ".csv";
+    string e2ePath = Path.Combine(ProductionRecordService.RootDirectory, e2eFileName);
+    var flowDevice = new SerialDeviceInfo { Name = "COM_FLOW_E2E", FullName = "Flow E2E" };
+    var flowRule = new DeviceRuleSet
+    {
+        DeviceType = "FlowE2E",
+        Commands =
+        {
+            new CommandRule
+            {
+                Name = "Q1", Mode = CommandRuleMode.Manual, Enabled = true,
+                TxFrame = "01", Format = "hex",
+                Expect = new ExpectRule { MatchMode = "exact", Expected = "01", TimeoutMs = 1000 }
+            },
+            new CommandRule
+            {
+                Name = "Q2", Mode = CommandRuleMode.Manual, Enabled = true,
+                TxFrame = "02", Format = "hex",
+                Expect = new ExpectRule { MatchMode = "exact", Expected = "02", TimeoutMs = 1000 }
+            }
+        },
+        TestFlow = new TestFlowRule
+        {
+            Enabled = true,
+            AutoStartOnConnect = true,
+            Title = "流程E2E",
+            OutputFile = e2eFileName,
+            DedupBy = { "ID", "端口" },
+            Steps =
+            {
+                new TestFlowStepRule { Name = "查 UUID", Type = "command", Command = "Q1" },
+                new TestFlowStepRule { Name = "校准", Type = "command", Command = "Q2" },
+                new TestFlowStepRule
+                {
+                    Name = "输入电压", Type = "input", InputKey = "voltage_0_10",
+                    Label = "0~10V", InputSource = "manual"
+                },
+                new TestFlowStepRule
+                {
+                    Name = "输入功率", Type = "input", InputKey = "actual_power",
+                    Label = "功率实际值", InputSource = "manual"
+                },
+                new TestFlowStepRule { Name = "保存", Type = "save" }
+            },
+            Columns =
+            {
+                new TestFlowColumnRule { Header = "ID", Source = "field:uuid" },
+                new TestFlowColumnRule
+                {
+                    Header = "电参数日志读取数据",
+                    Source = @"rxlog:Voltage\s*=[\s\S]*?Power\s*=",
+                    Prefix = "[{time:yyyy-MM-dd HH:mm:ss.fff}]: "
+                },
+                new TestFlowColumnRule { Header = "0~10V", Source = "input:voltage_0_10" },
+                new TestFlowColumnRule { Header = "功率实际值", Source = "input:actual_power" },
+                new TestFlowColumnRule { Header = "计量值-功率", Source = "value:cal_power", Format = "0.00" },
+                new TestFlowColumnRule { Header = "精度", Source = "accuracy:计量值-功率:功率实际值", Format = "0.####" },
+                new TestFlowColumnRule { Header = "记录时间", Source = "time", Format = "yyyy-MM-dd HH:mm:ss" },
+                new TestFlowColumnRule { Header = "端口", Source = "port" }
+            }
+        }
+    };
+
+    ReportGroup MakeGroup(string text)
+    {
+        var group = new ReportGroup { Time = new DateTime(2026, 5, 9, 16, 46, 38, 198) };
+        group.Add(new SerialRawChunk
+        {
+            Time = group.Time,
+            Bytes = Encoding.UTF8.GetBytes(text)
+        });
+        return group;
+    }
+
+    TestSessionService.Current.Start(flowDevice);
+    TestFlowService.Current.CommandSender = (dev, cmdName) =>
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(30);
+            if (cmdName == "Q1")
+            {
+                TestFlowService.Current.OnRxGroup(dev, MakeGroup("53 57 49 4F 54 54 13 81 0B CA 5A 88 E1 EA F0 3C 2D 5C B5"),
+                    new Dictionary<string, double?>(),
+                    new Dictionary<string, string> { ["uuid"] = "CA5A88E1EAF03C2D" });
+            }
+            else if (cmdName == "Q2")
+            {
+                TestFlowService.Current.OnRxGroup(dev,
+                    MakeGroup("Voltage = 220.00, Current = 0.89, Power = 195.41, Total energy = 133.03, Energy address = 836"),
+                    new Dictionary<string, double?> { ["cal_power"] = 195.41 },
+                    new Dictionary<string, string> { ["uuid"] = "CA5A88E1EAF03C2D" });
+            }
+            TestSessionService.Current.Resolve(dev, cmdName, true, "ok");
+        });
+        return true;
+    };
+
+    TestFlowService.Current.OnDeviceConnected(flowDevice, flowRule);
+    bool waitInput = false;
+    for (int i = 0; i < 100 && !waitInput; i++)
+    {
+        waitInput = TestFlowService.Current.IsWaitingInput;
+        if (!waitInput)
+            Thread.Sleep(20);
+    }
+    Check("流程引擎-命令通过后进入输入步骤", waitInput, TestFlowService.Current.StatusText);
+
+    bool firstInput = waitInput && TestFlowService.Current.SubmitInput("10.04");
+    bool secondInput = firstInput && TestFlowService.Current.SubmitInput("195.3");
+    bool completed = false;
+    for (int i = 0; i < 50 && !completed; i++)
+    {
+        completed = TestFlowService.Current.IsCompleted;
+        if (!completed)
+            Thread.Sleep(20);
+    }
+    Check("流程引擎-输入后保存完成", secondInput && completed, TestFlowService.Current.StatusText);
+    Check("流程引擎-输出 CSV 生成", File.Exists(e2ePath), e2ePath);
+    if (File.Exists(e2ePath))
+    {
+        TestFlowCsvStore.Read(e2ePath, out var e2eHeaders, out var e2eRows);
+        Check("流程引擎-CSV 行数与列数",
+            e2eRows.Count == 1 && e2eHeaders.Count == 8,
+            $"行={e2eRows.Count} 列={e2eHeaders.Count}");
+        if (e2eRows.Count == 1)
+        {
+            var r = e2eRows[0];
+            Check("流程引擎-ID 取自解析字段", r["ID"] == "CA5A88E1EAF03C2D", r["ID"]);
+            Check("流程引擎-日志列取自 rxlog",
+                r["电参数日志读取数据"].Contains("Voltage = 220.00, Current = 0.89, Power = 195.41"),
+                r["电参数日志读取数据"]);
+            Check("流程引擎-输入列写入",
+                r["0~10V"] == "10.04" && r["功率实际值"] == "195.3",
+                $"{r["0~10V"]}/{r["功率实际值"]}");
+            Check("流程引擎-功率与精度计算",
+                r["计量值-功率"] == "195.41" && r["精度"] == "0.0563%",
+                $"{r["计量值-功率"]} / {r["精度"]}");
+            Check("流程引擎-端口与时间列", r["端口"] == "COM_FLOW_E2E" && r["记录时间"].Length > 0,
+                $"{r["端口"]} / {r["记录时间"]}");
+        }
+    }
+    TestFlowService.Current.OnDeviceDisconnected(flowDevice);
+    TestFlowService.Current.CommandSender = null;
+    try { if (File.Exists(e2ePath)) File.Delete(e2ePath); } catch { }
 }
 
 Console.WriteLine($"=== 结果：{pass} 通过 / {fail} 失败 / {skip} 跳过 ===");
