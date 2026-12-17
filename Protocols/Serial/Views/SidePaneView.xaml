@@ -83,6 +83,25 @@
                             </StackPanel>
                         </Grid>
 
+                        <!-- 轮发统计：第几轮 / 累计发送次数 / 已运行时长，仅运行中显示；
+                             时长靠右单独占列，侧栏变窄时只压缩左侧文字，时间不被省略号吃掉 -->
+                        <Border DockPanel.Dock="Top" Margin="6,0,6,4" Padding="6,2"
+                                Background="#E3EEFB" CornerRadius="3"
+                                Visibility="{Binding IsRotating, Converter={StaticResource BoolToVis}}">
+                            <DockPanel LastChildFill="True">
+                                <TextBlock DockPanel.Dock="Right"
+                                           Text="{Binding RotationElapsedText}"
+                                           FontSize="10" Foreground="#1A72BB"
+                                           Margin="6,0,0,0"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock Text="{Binding RotationProgressText}"
+                                           FontSize="10" Foreground="#1A72BB"
+                                           VerticalAlignment="Center"
+                                           ToolTip="{Binding RotationProgressText}"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </Border>
+
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <ItemsControl ItemsSource="{Binding CommandItems}">
                                 <ItemsControl.ItemTemplate>
@@ -155,10 +174,38 @@
                                                             Command="{Binding DataContext.CommandClickCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                             CommandParameter="{Binding}">
                                                 <StackPanel Orientation="Horizontal">
-                                                    <Ellipse Width="10" Height="10"
-                                                             Fill="{Binding StatusBrush}"
-                                                             VerticalAlignment="Center"
-                                                             Margin="0,0,6,0"/>
+                                                    <!-- 状态灯：轮发到当前条时叠加蓝点 + 呼吸光环，依次点亮成流水灯 -->
+                                                    <Grid Width="10" Height="10"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,6,0">
+                                                        <Ellipse Stroke="#3B82F6" StrokeThickness="1.5"
+                                                                 Visibility="{Binding IsRotatingCurrent, Converter={StaticResource BoolToVis}}">
+                                                            <Ellipse.Style>
+                                                                <Style TargetType="Ellipse">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsRotatingCurrent}" Value="True">
+                                                                            <DataTrigger.EnterActions>
+                                                                                <BeginStoryboard x:Name="RotationLampPulse">
+                                                                                    <Storyboard>
+                                                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                                                                                         From="0.9" To="0"
+                                                                                                         Duration="0:0:0.9"
+                                                                                                         RepeatBehavior="Forever"/>
+                                                                                    </Storyboard>
+                                                                                </BeginStoryboard>
+                                                                            </DataTrigger.EnterActions>
+                                                                            <DataTrigger.ExitActions>
+                                                                                <RemoveStoryboard BeginStoryboardName="RotationLampPulse"/>
+                                                                            </DataTrigger.ExitActions>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Ellipse.Style>
+                                                        </Ellipse>
+                                                        <Ellipse Fill="{Binding StatusBrush}"/>
+                                                        <Ellipse Fill="#3B82F6"
+                                                                 Visibility="{Binding IsRotatingCurrent, Converter={StaticResource BoolToVis}}"/>
+                                                    </Grid>
                                                     <TextBlock Text="{Binding Name}"
                                                                VerticalAlignment="Center"
                                                                TextTrimming="CharacterEllipsis"/>

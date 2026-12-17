@@ -256,6 +256,28 @@ public class SerialWorkspaceViewModel : ViewModelBase
     private System.Windows.Threading.DispatcherTimer? _rotationTimer;
     private int _rotationIndex;
 
+    /// <summary>轮发统计：当前轮次、累计发送次数、开始时刻，以及每秒刷新用时钟</summary>
+    private System.Windows.Threading.DispatcherTimer? _rotationClock;
+    private DateTime _rotationStartedAt;
+    private int _rotationRound = 1;
+    private int _rotationSentCount;
+
+    private string _rotationProgressText = string.Empty;
+    /// <summary>轮发进度文本（轮次 / 累计次数），时长另占一列避免被省略号截断</summary>
+    public string RotationProgressText
+    {
+        get => _rotationProgressText;
+        private set => SetProperty(ref _rotationProgressText, value);
+    }
+
+    private string _rotationElapsedText = string.Empty;
+    /// <summary>轮发已运行时长，侧边栏靠右常显</summary>
+    public string RotationElapsedText
+    {
+        get => _rotationElapsedText;
+        private set => SetProperty(ref _rotationElapsedText, value);
+    }
+
     private bool _isRotating;
     /// <summary>选中命令是否正在轮发</summary>
     public bool IsRotating
@@ -720,6 +742,17 @@ public class SerialWorkspaceViewModel : ViewModelBase
         _rotationItems = CommandItems.Where(selected.Contains).ToList();
         _rotationIndex = 0;
 
+        _rotationRound = 1;
+        _rotationSentCount = 0;
+        _rotationStartedAt = DateTime.Now;
+        RefreshRotationProgress();
+        _rotationClock = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        _rotationClock.Tick += (_, _) => RefreshRotationProgress();
+        _rotationClock.Start();
+
         _rotationTimer = new System.Windows.Threading.DispatcherTimer
         {
             Interval = TimeSpan.FromSeconds(1)
@@ -741,11 +774,23 @@ public class SerialWorkspaceViewModel : ViewModelBase
         }
 
         if (_rotationIndex >= _rotationItems.Count)
+        {
+            // 走完一整轮才计一轮；首次进入时序号为 0，不计
+            if (_rotationSentCount > 0)
+                _rotationRound++;
             _rotationIndex = 0;
+        }
+
+        // 流水灯：清掉上一条的点亮态，只留当前这一条
+        foreach (var item in _rotationItems)
+            item.IsRotatingCurrent = false;
 
         var cmd = _rotationItems[_rotationIndex];
+        cmd.IsRotatingCurrent = true;
         SendCommandOnce(cmd, expecting: false);
         _rotationIndex++;
+        _rotationSentCount++;
+        RefreshRotationProgress();
 
         if (_rotationTimer is not null)
             _rotationTimer.Interval = TimeSpan.FromSeconds(Math.Max(1, cmd.IntervalSec));
@@ -756,10 +801,37 @@ public class SerialWorkspaceViewModel : ViewModelBase
     {
         _rotationTimer?.Stop();
         _rotationTimer = null;
+        _rotationClock?.Stop();
+        _rotationClock = null;
+        foreach (var item in _rotationItems)
+            item.IsRotatingCurrent = false;
         _rotationItems.Clear();
         _rotationIndex = 0;
         IsRotating = false;
+
+        if (_rotationSentCount > 0)
+        {
+            LogService.Current.Info("Serial", "Rotation",
+                $"轮发结束：{_rotationRound} 轮，共 {_rotationSentCount} 次，" +
+                $"用时 {FormatRotationElapsed(DateTime.Now - _rotationStartedAt)}");
+        }
+        _rotationRound = 1;
+        _rotationSentCount = 0;
+        RotationProgressText = string.Empty;
+        RotationElapsedText = string.Empty;
     }
+
+    /// <summary>刷新轮发统计文本（轮次 / 累计次数）与已运行时长</summary>
+    private void RefreshRotationProgress()
+    {
+        RotationProgressText = Loc.T("轮发中：第 {0} 轮 · 已发 {1} 次",
+            _rotationRound, _rotationSentCount);
+        RotationElapsedText = FormatRotationElapsed(DateTime.Now - _rotationStartedAt);
+    }
+
+    /// <summary>时长格式：时:分:秒</summary>
+    private static string FormatRotationElapsed(TimeSpan elapsed)
+        => $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
 
     /// <summary>停止所有自动发送（定时发送与轮发）</summary>
     private void StopAllSending()

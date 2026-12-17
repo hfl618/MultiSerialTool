@@ -387,6 +387,15 @@ public class CommandRule : System.ComponentModel.INotifyPropertyChanged, IExpect
         set => Set(ref _isSelected, value);
     }
 
+    private bool _isRotatingCurrent;
+    /// <summary>轮发当前条：侧边栏圆点脉冲点亮（仅运行期，不序列化）</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsRotatingCurrent
+    {
+        get => _isRotatingCurrent;
+        set => Set(ref _isRotatingCurrent, value);
+    }
+
     /// <summary>是否参与自动应答（auto/both）</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsAuto => _mode is CommandRuleMode.Auto or CommandRuleMode.Both;

@@ -112,6 +112,7 @@
   "定时发送间隔，单位秒，最小 1 秒": "Send interval in seconds, 1 second minimum; used by both periodic send and rotation",
   "轮发所选": "Rotate selected",
   "轮发所选命令：按间隔依次发送选中的命令，再次点击停止": "Send each selected command in turn, waiting its own interval after each; click again to stop",
+  "轮发中：第 {0} 轮 · 已发 {1} 次": "Rotating: round {0} · {1} sent",
   "序号": "No.",
   "命令": "Command",
   "预期": "Expected",

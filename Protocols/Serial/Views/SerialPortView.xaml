@@ -75,6 +75,24 @@
                 </DataGridTemplateColumn>
             </DataGrid.Columns>
 
+            <!-- 选中态不再用系统高亮底色（会盖掉连接状态的绿/黄/红），
+                 改为单元格描白边；BorderThickness 常驻 1，选中只换 brush，不改变布局 -->
+            <DataGrid.Resources>
+                <Style TargetType="DataGridCell">
+                    <Setter Property="Background" Value="Transparent"/>
+                    <Setter Property="Foreground" Value="White"/>
+                    <Setter Property="BorderThickness" Value="1"/>
+                    <Setter Property="BorderBrush" Value="Transparent"/>
+                    <Style.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="Foreground" Value="White"/>
+                            <Setter Property="BorderBrush" Value="#FFFFFF"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </DataGrid.Resources>
+
             <!-- 整行颜色：根据每行的 State 切换 -->
             <DataGrid.RowStyle>
                 <Style TargetType="DataGridRow">
