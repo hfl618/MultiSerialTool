@@ -33,10 +33,10 @@ namespace MultiSerialTool.Views
         internal static readonly Regex PlaceholderRegex =
             new Regex(@"\{([^{}]*)\}", RegexOptions.Compiled);
 
-        // 自动识别：日志行里的 “字段 = 数值” / “字段: 数值” 对（字段名限字母与空格，
+        // 自动识别：日志行里的 “字段 = 数值” / “字段: 数值” 对（字段名限字母、数字、下划线与空格，
         // 与 BuildFieldRegex 的字段名口径一致，不会把时间戳里的数字吞进字段名）
         internal static readonly Regex AutoPairRegex =
-            new Regex(@"(?<name>[A-Za-z][A-Za-z ]*?)\s*[:=]\s*-?\d+(?:\.\d+)?",
+            new Regex(@"(?<![A-Za-z0-9_.])(?<name>[A-Za-z][A-Za-z0-9_ ]*?)\s*[:=]\s*-?\d+(?:\.\d+)?",
                 RegexOptions.Compiled);
 
         private static readonly System.Windows.Media.Color[] SeriesPalette =
@@ -500,6 +500,8 @@ namespace MultiSerialTool.Views
             {
                 string display = Regex.Replace(
                     m.Groups["name"].Value.Trim(), @"\s+", " ");
+                display = Regex.Replace(display, @"^(?:RX|TX)\s+", "",
+                    RegexOptions.IgnoreCase);
                 string key = NormalizeKey(display);
                 if (key.Length == 0 || names.Any(n => NormalizeKey(n) == key))
                     continue;
@@ -508,7 +510,7 @@ namespace MultiSerialTool.Views
             return names;
         }
 
-        // 从占位符前的文本提取字段名：取最后一个 / 或换行之后片段，去掉冒号与非字母字符
+        // 从占位符前的文本提取字段名：取最后一个 / 或换行之后片段，下划线与数字保留，其余非字母字符变空格
         private static (string key, string display) ExtractFieldName(string before)
         {
             var parts = before.Split('/', '\n', '\r');
@@ -523,7 +525,7 @@ namespace MultiSerialTool.Views
             var cleaned = new StringBuilder();
             foreach (char c in seg)
             {
-                if (char.IsLetter(c) || char.IsWhiteSpace(c))
+                if (char.IsLetterOrDigit(c) || c == '_' || char.IsWhiteSpace(c))
                 {
                     cleaned.Append(c);
                 }
@@ -552,11 +554,12 @@ namespace MultiSerialTool.Views
             return defaultDisplay;
         }
 
-        // 为字段构建独立取值正则：允许前缀词（network rssi）、: 或 = 分隔、数值后单位
+        // 为字段构建独立取值正则：允许前缀词（network rssi）、: 或 = 分隔、数值后单位；
+        // 键里的空格/下划线视作同一分隔，V_sol 与 V sol 都能匹配
         private static Regex BuildFieldRegex(string normalizedKey)
         {
             var words = normalizedKey.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var keyPattern = string.Join(@"\s+", words.Select(Regex.Escape));
+            var keyPattern = string.Join(@"[\s_]+", words.Select(Regex.Escape));
             var pattern = $@"(?i)(?:[a-z][a-z ]*?\s+)?{keyPattern}\s*[:=]\s*(-?\d+(?:\.\d+)?)(?:\s*[a-z%]+)?";
             return new Regex(pattern, RegexOptions.Compiled);
         }
@@ -1207,14 +1210,14 @@ namespace MultiSerialTool.Views
             return result;
         }
 
-        // 字段名归一：小写、去首尾空白、内部连续空白压成一个
+        // 字段名归一：小写、去首尾空白、下划线与连续空白压成一个空格
         private static string NormalizeKey(string key)
         {
             var sb = new StringBuilder();
             bool prevSpace = false;
             foreach (char c in key.Trim().ToLowerInvariant())
             {
-                if (char.IsWhiteSpace(c))
+                if (char.IsWhiteSpace(c) || c == '_')
                 {
                     if (!prevSpace) sb.Append(' ');
                     prevSpace = true;

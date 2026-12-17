@@ -252,6 +252,43 @@ Check("Chart-自动识别 生成规则可回匹配",
 Check("Chart-自动识别 无匹配返回空",
     AutoRule("RX SWIOTT CTW50x:~#", string.Empty) == string.Empty, "空串");
 
+// 7d. 下划线/带单位字段名：V_sol=0.00V 这类日志
+const string underRule =
+    "V_sol={光伏板电压:%.2f}/I_sol={光伏板电流:%.2f}/P_sol={光伏板功率:%.2f}\n";
+const string underLog =
+    "[2026-12-17 11:46:44] RX V_sol=0.00V I_sol=1.25A P_sol=3.12W | V_bat=13.14V I_bat=0.00A | V_led=42.28V I_led=0.00A P_led=0.00W | Dim=100% | Mode=3 | SOC=49% | BP=100%";
+
+var underValues = MatchFields(BuildFields(underRule), underLog);
+Check("Chart-下划线字段 V_sol 匹配",
+    underValues.Count == 3 && Math.Abs(underValues["光伏板电压"] - 0.00) < 1e-9,
+    $"字段数={underValues.Count}");
+Check("Chart-下划线字段 I_sol 匹配",
+    underValues.TryGetValue("光伏板电流", out var iv) && Math.Abs(iv - 1.25) < 1e-9,
+    $"光伏板电流={iv}");
+Check("Chart-下划线字段 P_sol 匹配",
+    underValues.TryGetValue("光伏板功率", out var pv) && Math.Abs(pv - 3.12) < 1e-9,
+    $"光伏板功率={pv}");
+
+var spaceValues = MatchFields(BuildFields("V sol={电压:%.2f}\n"), underLog);
+Check("Chart-空格字段名亦可匹配下划线日志",
+    spaceValues.TryGetValue("电压", out var sv2) && Math.Abs(sv2 - 0.00) < 1e-9,
+    $"电压={sv2}");
+
+var underAuto = AutoRule(underLog);
+Check("Chart-下划线自动识别 字段完整且无 RX 前缀",
+    underAuto.StartsWith("-----chart1 n=\"V_sol\"") &&
+    underAuto.Split('\n')[1].StartsWith("V_sol = {%.2f}, I_sol = {%.2f}, P_sol = {%.2f}, V_bat = {%.2f}") &&
+    !underAuto.Contains("RX "),
+    underAuto.Replace("\n", " | "));
+
+var underAutoValues = MatchFields(BuildFields(underAuto.Split('\n')[1] + "\n"), underLog);
+Check("Chart-下划线自动识别 生成规则可回匹配",
+    underAutoValues.Count == 12 &&
+    Math.Abs(underAutoValues["V_bat"] - 13.14) < 1e-9 &&
+    Math.Abs(underAutoValues["Dim"] - 100) < 1e-9 &&
+    Math.Abs(underAutoValues["SOC"] - 49) < 1e-9,
+    $"字段数={underAutoValues.Count}");
+
 // ============================================================
 // 8. AppInfo —— 版本/命名
 // ============================================================

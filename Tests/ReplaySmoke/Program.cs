@@ -326,9 +326,14 @@ internal static class Program
                 .GetProperty("Fields")!.GetValue(tab)!;
             foreach (var field in fields)
             {
-                var series = field!.GetType().GetProperty("Series")!.GetValue(field)!;
-                var points = series.GetType().GetProperty("Points")!.GetValue(series)!;
-                total += (int)points.GetType().GetProperty("Count")!.GetValue(points)!;
+                var segments = (field!.GetType().GetProperty("Segments")!.GetValue(field)
+                    as System.Collections.IEnumerable)?.Cast<object>()
+                    ?? new[] { field.GetType().GetProperty("Series")?.GetValue(field)! };
+                foreach (var series in segments)
+                {
+                    var points = series.GetType().GetProperty("Points")!.GetValue(series)!;
+                    total += (int)points.GetType().GetProperty("Count")!.GetValue(points)!;
+                }
             }
         }
 
