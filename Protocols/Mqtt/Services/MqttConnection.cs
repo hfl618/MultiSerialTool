@@ -28,6 +28,12 @@ public sealed class MqttConnection : IAsyncDisposable
 
     public bool IsConnected => _client.IsConnected;
 
+    /// <summary>实际使用的 Client ID，断线冲突提示用</summary>
+    public string ClientId => _clientId;
+
+    /// <summary>本次连接建立成功的 UTC 时间，用于识别“刚连上就被断开”的反复重连</summary>
+    public DateTime ConnectedAtUtc { get; private set; }
+
     /// <summary>收到订阅消息（可能来自后台线程）</summary>
     public event Action<MqttIncomingMessage>? MessageReceived;
 
@@ -64,6 +70,7 @@ public sealed class MqttConnection : IAsyncDisposable
 
         await _client.ConnectAsync(builder.Build(), cancellationToken).ConfigureAwait(false);
         _connectedOnce = true;
+        ConnectedAtUtc = DateTime.UtcNow;
 
         var filters = topics.Where(t => !string.IsNullOrWhiteSpace(t.Topic)).ToList();
         if (filters.Count > 0)

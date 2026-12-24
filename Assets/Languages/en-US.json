@@ -441,6 +441,7 @@
   "查找设备": "Find Device",
   "输入设备 ID 查找，Enter 选中第一台，Esc 关闭": "Type a device ID to find; Enter selects the first match, Esc closes",
   "重连 {0} 次失败：{1}": "Reconnect failed after {0} attempts: {1}",
+  "连接建立后立即被断开，可能是 Client ID「{0}」与其他客户端冲突：{1}": "Disconnected right after connecting. Client ID \"{0}\" may conflict with another client: {1}",
   "图表解析规则": "Chart Parsing Rules",
   "图表名称": "Chart Name",
   "图表名称不能为空": "Chart name cannot be empty.",

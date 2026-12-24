@@ -73,7 +73,7 @@ public static class MqttPasteTemplateParser
                     continue;
                 index++;
                 var segment = new Segment { Index = index, Body = line, Endian = "big", Topic = "*" };
-                if (!TryParseSegment(segment, index, out var rule, out error))
+                if (!TryParseSegment(segment, index, index, out var rule, out error))
                     return false;
                 rules.Add(rule!);
             }
@@ -113,7 +113,7 @@ public static class MqttPasteTemplateParser
         foreach (var segment in segments)
         {
             fallback++;
-            if (!TryParseSegment(segment, segment.Index > 0 ? segment.Index : fallback,
+            if (!TryParseSegment(segment, segment.Index > 0 ? segment.Index : fallback, fallback,
                     out var rule, out error))
                 return false;
             rules.Add(rule!);
@@ -156,7 +156,7 @@ public static class MqttPasteTemplateParser
     }
 
     private static bool TryParseSegment(
-        Segment segment, int displayIndex, out MqttChartRule? rule, out string error)
+        Segment segment, int displayIndex, int keyPrefix, out MqttChartRule? rule, out string error)
     {
         rule = null;
         string segmentError = string.Empty;
@@ -237,7 +237,7 @@ public static class MqttPasteTemplateParser
 
                 string inner = body[(pos + 1)..close].Trim();
                 pos = close;
-                if (!TryParsePlaceholder(inner, ref cursor, ref fieldCount, defaultEndian,
+                if (!TryParsePlaceholder(inner, ref cursor, ref fieldCount, keyPrefix, defaultEndian,
                         target, out string placeholderError))
                 {
                     segmentError = Loc.T("第 {0} 个图表模板占位符有误：{1}", displayIndex, placeholderError);
@@ -329,7 +329,7 @@ public static class MqttPasteTemplateParser
     }
 
     private static bool TryParsePlaceholder(
-        string inner, ref int cursor, ref int fieldCount, string defaultEndian,
+        string inner, ref int cursor, ref int fieldCount, int keyPrefix, string defaultEndian,
         MqttChartRule target, out string error)
     {
         error = string.Empty;
@@ -390,7 +390,8 @@ public static class MqttPasteTemplateParser
         string unit = parts.Length > 3 ? string.Join(":", parts[3..]).Trim() : string.Empty;
 
         fieldCount++;
-        string key = $"v{fieldCount}";
+        // 键带图表序号：各图表共用同一报文文本，键重复会让每个页签都匹配到第一条数据行
+        string key = $"c{keyPrefix}_v{fieldCount}";
         target.Fields.Add(new MqttChartFieldRule
         {
             Key = key,

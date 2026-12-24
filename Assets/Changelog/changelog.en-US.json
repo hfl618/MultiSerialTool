@@ -1,9 +1,11 @@
 [
   {
     "version": "1.1.4",
-    "date": "2026-12-23",
+    "date": "2026-12-24",
     "notes": [
-      "Chart parsing is now isolated per port: each port keeps its own chart rule text, hidden tabs and chart data, and switching the data source restores that port's own rule and history, so multiple ports in use no longer interfere with each other; the legacy global chart rule is kept as a migration fallback",
+      "Fixed the MQTT connection flickering between connected and abnormal: when the Client ID conflicts with another client on the same broker (another instance of this tool, MQTTX or a device using the same ID), the two keep kicking each other offline; after two consecutive drops right after connecting, auto-reconnect now stops and the status hint and run log explain the likely Client ID conflict; MQTT connect, disconnect, reconnect and failure events are now logged",
+      "Fixed an MQTT HEX template split into several charts showing the first chart's values on every tab: template field keys now include the chart index (e.g. c1_v1) so each chart matches its own data row",
+      "Chart parsing is now isolated per port:each port keeps its own chart rule text, hidden tabs and chart data, and switching the data source restores that port's own rule and history, so multiple ports in use no longer interfere with each other; the legacy global chart rule is kept as a migration fallback",
       "The chart crosshair now shows one shared label box for all series, with a single time header at a time instead of several label groups for the same moment",
       "When the paste box already contains rule text (with {placeholders}), clicking Auto Detect now parses the rule directly instead of showing a false 'nothing recognized' message",
       "The serial page gains whole-frame Modbus RTU send and receive: when enabled, the send box goes out as one HEX frame with no line ending appended; Auto CRC16 either appends the computed checksum (low byte first) or, when unchecked, sends a complete frame with your own checksum verbatim; received frames are split whole by the length implied by the function code, so 0A/0D data bytes no longer break a frame, and a failed CRC only logs a warning",

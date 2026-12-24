@@ -665,7 +665,7 @@ Check("Mqtt模板-解析成功", templateOk && templateRules.Count == 1 && templ
 var tmplRule = templateRules.FirstOrDefault();
 Check("Mqtt模板-字段偏移/类型/小端",
     tmplRule?.Fields.Count == 2 &&
-    tmplRule.Fields[0].Key == "v1" &&
+    tmplRule.Fields[0].Key == "c1_v1" &&
     tmplRule.Fields[0].Label == "LED 能耗" &&
     tmplRule.Fields[0].Parse.Offset == 2 &&
     tmplRule.Fields[0].Parse.Length == 4 &&
@@ -690,8 +690,8 @@ var templateValues = MqttPayloadParser.ParseValues(
     templateRules, "uplink", "/scb/dev1/uplink", "D60B9201000062090000DF");
 Check("Mqtt模板-示例报文 LED能耗=402 电池能耗=2402",
     templateValues.Count == 2 &&
-    templateValues.Any(v => v.Key == "v1" && Math.Abs(v.Value - 402) < 1e-9) &&
-    templateValues.Any(v => v.Key == "v2" && Math.Abs(v.Value - 2402) < 1e-9),
+    templateValues.Any(v => v.Key == "c1_v1" && Math.Abs(v.Value - 402) < 1e-9) &&
+    templateValues.Any(v => v.Key == "c1_v2" && Math.Abs(v.Value - 2402) < 1e-9),
     string.Join(", ", templateValues.Select(v => $"{v.Key}={v.Value}")));
 Check("Mqtt模板-校验错误不解析",
     MqttPayloadParser.ParseValues(
@@ -699,12 +699,12 @@ Check("Mqtt模板-校验错误不解析",
     "末字节 0xDE 不是累加和");
 string templateText = MqttPayloadParser.BuildChartText(
     templateRules, "uplink", "/scb/dev1/uplink", "D60B9201000062090000DF");
-Check("Mqtt模板-规范图表文本", templateText == "v1: 402, v2: 2402", templateText);
+Check("Mqtt模板-规范图表文本", templateText == "c1_v1: 402, c1_v2: 2402", templateText);
 string templateRuleText = MqttPayloadParser.BuildRuleText(templateRules);
 Check("Mqtt模板-生成图表视图规则文本",
     templateRuleText.Contains("-----chart1 n=\"能耗\"") &&
-    templateRuleText.Contains("v1: {LED 能耗:%.2f}") &&
-    templateRuleText.Contains("v2: {电池能耗:%.2f}"),
+    templateRuleText.Contains("c1_v1: {LED 能耗:%.2f}") &&
+    templateRuleText.Contains("c1_v2: {电池能耗:%.2f}"),
     templateRuleText.Replace("\n", " | "));
 
 const string beTemplate = "-----chart1 n=\"大端\"\nD60B{v:u32be}DF";
@@ -739,15 +739,95 @@ var whValues = whOk
     : new List<(string Chart, string Key, double Value)>();
 Check("Mqtt模板-系数与单位 40.2Wh",
     whOk && whValues.Count == 2 &&
-    whValues.Any(v => v.Key == "v1" && Math.Abs(v.Value - 40.2) < 1e-9) &&
-    whValues.Any(v => v.Key == "v2" && Math.Abs(v.Value - 240.2) < 1e-9) &&
+    whValues.Any(v => v.Key == "c1_v1" && Math.Abs(v.Value - 40.2) < 1e-9) &&
+    whValues.Any(v => v.Key == "c1_v2" && Math.Abs(v.Value - 240.2) < 1e-9) &&
     whRules[0].Fields[0].Parse.Unit == "Wh",
     whOk ? string.Join(", ", whValues.Select(v => $"{v.Key}={v.Value}")) : whError);
 string whRuleText = whOk ? MqttPayloadParser.BuildRuleText(whRules) : string.Empty;
 Check("Mqtt模板-图例带单位",
-    whRuleText.Contains("v1: {LED 能耗 (Wh):%.2f}") &&
-    whRuleText.Contains("v2: {电池能耗 (Wh):%.2f}"),
+    whRuleText.Contains("c1_v1: {LED 能耗 (Wh):%.2f}") &&
+    whRuleText.Contains("c1_v2: {电池能耗 (Wh):%.2f}"),
     whRuleText.Replace("\n", " | "));
+
+// 同一模板拆多个图表时，各图表共用同一组 TXT 行：字段键必须跨图表唯一，
+// 否则每个页签的首字段锚点都命中第一行，所有图表显示同一组数值
+const string multiChartTemplate =
+    "-----chart1 n=\"能耗\" endian=le\n" +
+    "DE24{发电量:u32:0.1:Wh}{灯用电量:u32:0.1:Wh}????\n" +
+    "-----chart2 n=\"PV\" endian=le\n" +
+    "DE24????????????????{PV电压:u16:0.1:V}";
+bool multiOk = MqttPasteTemplateParser.TryParse(multiChartTemplate, out var multiRules, out string multiError);
+Check("Mqtt模板-多图表字段键唯一",
+    multiOk && multiRules.Count == 2 &&
+    multiRules[0].Fields.All(f => f.Key.StartsWith("c1_")) &&
+    multiRules[1].Fields.All(f => f.Key.StartsWith("c2_")) &&
+    multiRules.SelectMany(r => r.Fields.Select(f => f.Key)).Distinct().Count() == 3,
+    multiOk ? string.Join(",", multiRules.SelectMany(r => r.Fields.Select(f => f.Key)))
+            : multiError);
+
+string multiChartText = multiOk
+    ? MqttPayloadParser.BuildChartText(
+        multiRules, "uplink", "/scb/dev1/uplink", "DE24920100002A0A00000A01")
+    : string.Empty;
+string multiRuleText = multiOk ? MqttPayloadParser.BuildRuleText(multiRules) : string.Empty;
+var mqttParseBody = (System.Reflection.MethodInfo?)typeof(MqttChartView)
+    .GetMethod("ParseRuleBody", BindingFlags.NonPublic | BindingFlags.Static);
+var mqttMatchValues = (System.Reflection.MethodInfo?)typeof(MqttChartView)
+    .GetMethod("MatchValues", BindingFlags.NonPublic | BindingFlags.Static);
+List<(string Legend, Regex Regex)> MqttFields(string body)
+{
+    var list = new List<(string, Regex)>();
+    if (mqttParseBody is null)
+        return list;
+    foreach (var r in (System.Collections.IEnumerable)mqttParseBody.Invoke(null, new object[] { body })!)
+    {
+        var t = r.GetType();
+        list.Add(((string)t.GetProperty("Legend")!.GetValue(r)!,
+                  (Regex)t.GetProperty("ValueRegex")!.GetValue(r)!));
+    }
+    return list;
+}
+Dictionary<string, double> MqttMatch(string ruleText, string chartName, string text)
+{
+    var map = new Dictionary<string, double>();
+    if (mqttMatchValues is null)
+        return map;
+    var splitSegments = (System.Reflection.MethodInfo?)typeof(MqttChartView)
+        .GetMethod("SplitSegments", BindingFlags.NonPublic | BindingFlags.Static);
+    string? body = null;
+    if (splitSegments?.Invoke(null, new object[] { ruleText }) is System.Collections.IEnumerable segList)
+    {
+        foreach (var s in segList)
+        {
+            var st = s.GetType();
+            if (string.Equals((string?)st.GetProperty("Name")!.GetValue(s), chartName, StringComparison.Ordinal))
+            {
+                body = (string?)st.GetProperty("Body")!.GetValue(s);
+                break;
+            }
+        }
+    }
+    var fields = body is null ? new List<(string, Regex)>() : MqttFields(body);
+    var anchor = fields.Count > 0 ? fields[0].Item2 : null;
+    var result = (System.Collections.IEnumerable)mqttMatchValues
+        .Invoke(null, new object?[] { anchor, fields, text })!;
+    foreach (var item in result)
+    {
+        var t = item.GetType();
+        map[(string)t.GetField("Item1")!.GetValue(item)!] =
+            (double)t.GetField("Item2")!.GetValue(item)!;
+    }
+    return map;
+}
+var pvMatched = MqttMatch(multiRuleText, "PV", multiChartText);
+var energyMatched = MqttMatch(multiRuleText, "能耗", multiChartText);
+Check("Mqtt模板-多图表按行匹配各自数值",
+    multiChartText.Split('\n').Length == 2 &&
+    pvMatched.Count == 1 && Math.Abs(pvMatched["PV电压"] - 26.6) < 1e-9 &&
+    energyMatched.Count == 2 &&
+    Math.Abs(energyMatched["发电量 (Wh)"] - 40.2) < 1e-9 &&
+    Math.Abs(energyMatched["灯用电量 (Wh)"] - 260.2) < 1e-9,
+    $"text={multiChartText.Replace("\n", " | ")} pv={string.Join(",", pvMatched)} energy={string.Join(",", energyMatched)}");
 
 // ============================================================
 // 内存上限 —— 有界集合 / 归组上限 / 发送历史上限

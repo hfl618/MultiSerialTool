@@ -27,8 +27,13 @@ public class MqttViewModel : ProtocolViewModelBase
     /// <summary>断联后自动重连任务，键为服务器 Id</summary>
     private readonly Dictionary<string, CancellationTokenSource> _reconnectCts = new();
 
+    /// <summary>连续“刚连上就被断开”的次数，键为服务器 Id；用于识别 Client ID 冲突导致的反复重连</summary>
+    private readonly Dictionary<string, int> _rapidDrops = new();
+
     private const int ReconnectDelayMs = 3000;
     private const int MaxReconnectAttempts = 5;
+    private const int RapidDropThresholdMs = 5000;
+    private const int RapidDropLimit = 2;
 
     private MqttServerInfo? _stateSubscribedServer;
     /// <summary>服务器列表</summary>
@@ -542,6 +547,7 @@ public class MqttViewModel : ProtocolViewModelBase
 
         server.ErrorMessage = null;
         server.State = DeviceState.Connecting;
+        _rapidDrops.Remove(server.Id);
 
         var (connection, error) = await OpenConnectionAsync(server, CancellationToken.None);
         if (connection is not null)
@@ -549,6 +555,8 @@ public class MqttViewModel : ProtocolViewModelBase
             _connections[server.Id] = connection;
             server.State = DeviceState.Connected;
             server.ErrorMessage = null;
+            Services.LogService.Current.Info("Mqtt", "Connect",
+                $"已连接 {server.Address}（ClientId={connection.ClientId}）");
             return;
         }
 
@@ -557,6 +565,8 @@ public class MqttViewModel : ProtocolViewModelBase
 
         server.State = DeviceState.Error;
         server.ErrorMessage = error ?? Loc.T("连接已取消");
+        Services.LogService.Current.Warn("Mqtt", "Connect",
+            $"连接 {server.Address} 失败：{server.ErrorMessage}");
     }
 
     /// <summary>建立底层连接并按当前主题列表订阅；失败或取消时释放并返回原因</summary>
@@ -618,15 +628,23 @@ public class MqttViewModel : ProtocolViewModelBase
                     return;
 
                 server.State = DeviceState.Connecting;
+                Services.LogService.Current.Info("Mqtt", "Reconnect",
+                    $"第 {attempt} 次重连 {server.Address}（ClientId={server.ClientId}）");
                 var (connection, error) = await OpenConnectionAsync(server, token);
                 if (token.IsCancellationRequested)
+                {
+                    if (connection is not null)
+                        await connection.DisposeAsync();
                     return;
+                }
 
                 if (connection is not null)
                 {
                     _connections[server.Id] = connection;
                     server.State = DeviceState.Connected;
                     server.ErrorMessage = null;
+                    Services.LogService.Current.Info("Mqtt", "Reconnect",
+                        $"重连成功 {server.Address}（ClientId={connection.ClientId}）");
                     return;
                 }
 
@@ -673,7 +691,9 @@ public class MqttViewModel : ProtocolViewModelBase
     private async Task DisconnectServerAsync(MqttServerInfo server)
     {
         CancelReconnect(server.Id);
+        _rapidDrops.Remove(server.Id);
         CommandRunner.StopForServer(server);
+        Services.LogService.Current.Info("Mqtt", "Disconnect", $"手动断开 {server.Address}");
 
         if (!_connections.Remove(server.Id, out var connection))
         {
@@ -777,6 +797,36 @@ public class MqttViewModel : ProtocolViewModelBase
             server.State = DeviceState.Error;
             server.ErrorMessage = reason;
             MarkDevicesOffline(server);
+
+            bool rapid = connection.ConnectedAtUtc != default &&
+                         (DateTime.UtcNow - connection.ConnectedAtUtc).TotalMilliseconds < RapidDropThresholdMs;
+            int drops = 0;
+            if (rapid)
+            {
+                drops = _rapidDrops.GetValueOrDefault(server.Id) + 1;
+                _rapidDrops[server.Id] = drops;
+            }
+            else
+            {
+                _rapidDrops.Remove(server.Id);
+            }
+
+            Services.LogService.Current.Warn("Mqtt", "Disconnect",
+                rapid
+                    ? $"连接 {server.Address} 建立 {(int)(DateTime.UtcNow - connection.ConnectedAtUtc).TotalMilliseconds}ms 即被断开：{reason}（ClientId={connection.ClientId}）"
+                    : $"连接 {server.Address} 断开：{reason}（ClientId={connection.ClientId}）");
+
+            if (drops >= RapidDropLimit)
+            {
+                // 同一 Client ID 被 Broker 顶下线时，重连会与另一客户端互相踢，停止自动重连
+                _rapidDrops.Remove(server.Id);
+                server.ErrorMessage = Loc.T(
+                    "连接建立后立即被断开，可能是 Client ID「{0}」与其他客户端冲突：{1}",
+                    connection.ClientId, reason);
+                Services.LogService.Current.Error("Mqtt", "Disconnect", $"停止自动重连：{server.ErrorMessage}");
+                return;
+            }
+
             StartAutoReconnect(server, reason);
         });
     }
