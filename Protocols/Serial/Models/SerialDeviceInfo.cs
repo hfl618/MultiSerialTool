@@ -94,11 +94,17 @@ public class SerialDeviceInfo : ViewModelBase
         }
     }
 
+    /// <summary>单设备内存日志上限：超出后批量丢弃最旧条目，完整原始记录由实时文件承担</summary>
+    public const int MaxLogEntries = 20000;
+
+    /// <summary>单设备内存归组上限（图表历史/解析用）</summary>
+    public const int MaxLogGroups = 5000;
+
     /// <summary>该设备独立的收发日志，切换选中行时工作区显示对应集合</summary>
-    public ObservableCollection<LogEntry> LogEntries { get; } = new();
+    public BoundedObservableCollection<LogEntry> LogEntries { get; } = new(MaxLogEntries);
 
     /// <summary>该设备归组后的上报历史，图表按组取数（一组一条记录行）</summary>
-    public ObservableCollection<ReportGroup> LogGroups { get; } = new();
+    public BoundedObservableCollection<ReportGroup> LogGroups { get; } = new(MaxLogGroups);
 
     /// <summary>该设备独立的发送草稿与历史</summary>
     public SerialComposer Composer { get; } = new();

@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 using DevExpress.Xpf.Charts;
 using DevExpress.Xpf.Core;
 using MultiSerialTool.Protocols.Serial;
@@ -47,22 +48,45 @@ namespace MultiSerialTool.Views
             System.Windows.Media.Color.FromRgb(0x39, 0x49, 0xAB), System.Windows.Media.Color.FromRgb(0xF5, 0x00, 0x57)
         };
 
+        // 单条曲线最多保留的原始点数与图表记录行上限；超出后批量丢弃最旧数据
+        private const int MaxRawPointsPerSeries = 10000;
+        private const int MaxRecordRows = 10000;
+        private const int ChartTrimBatch = 1000;
+
+        private const int MaxPendingGroups = 10000;
+        private readonly Queue<ReportGroup> _pendingGroups = new();
+        private readonly DispatcherTimer _groupPumpTimer;
         private readonly List<TabRuntime> _tabs = new();
         private readonly HashSet<string> _hiddenTabNames = new(StringComparer.Ordinal);
         private DataTable _recordTable = new();
 
+        // 每个端口的独立图表状态：规则文本、隐藏页签、是否已完成规则构建
+        private readonly Dictionary<string, PortChartState> _portStates =
+            new(StringComparer.OrdinalIgnoreCase);
+        private readonly string _defaultRuleText;
+
         private SerialWorkspaceViewModel? _vm;
         private INotifyCollectionChanged? _subscribedGroups;
+        private SerialDeviceInfo? _chartDevice;
         private bool _autoLoaded;
+        private bool _loaded;
 
         public ChartView()
         {
             InitializeComponent();
+            _defaultRuleText = PasteBox.Text;
             DataContextChanged += OnDataContextChanged;
             Loaded += OnLoaded;
+
+            // 实时归组按固定节奏批量处理，避免每个上报组都立即重绘/刷新表格拖住 UI
+            _groupPumpTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(80)
+            };
+            _groupPumpTimer.Tick += OnGroupPumpTick;
         }
 
-        // 首次加载：若上次保存过图表规则，自动重建图表（只执行一次，避免切 tab 时重复重建）
+        // 首次加载：按当前图表端口的独立规则自动重建图表（只执行一次，避免切 tab 时重复重建）
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
             if (_autoLoaded)
@@ -73,21 +97,14 @@ namespace MultiSerialTool.Views
 
             try
             {
-                var cfg = AppConfig.Load();
-                _hiddenTabNames.Clear();
-                if (cfg.HiddenChartTabs is not null)
-                {
-                    foreach (var name in cfg.HiddenChartTabs)
-                    {
-                        if (!string.IsNullOrWhiteSpace(name))
-                            _hiddenTabNames.Add(name);
-                    }
-                }
-                if (!string.IsNullOrWhiteSpace(cfg.ChartRuleText))
-                {
-                    PasteBox.Text = cfg.ChartRuleText;
-                    RebuildRules();
-                }
+                BindViewModel(DataContext as SerialWorkspaceViewModel);
+                _loaded = true;
+
+                var device = _vm?.ChartSelectedDevice;
+                if (!ReferenceEquals(_chartDevice, device))
+                    SwitchChartSource(device);
+                else
+                    ActivatePort(device);
             }
             catch (Exception ex)
             {
@@ -95,15 +112,106 @@ namespace MultiSerialTool.Views
             }
         }
 
-        // 保存配置：把当前规则文本持久化，下次打开自动重建
+        private static string PortKey(SerialDeviceInfo? device)
+            => device?.Name ?? string.Empty;
+
+        // 取当前端口状态；首次访问时从配置加载该端口自己的规则与隐藏页签
+        private PortChartState GetOrCreateState(SerialDeviceInfo? device)
+        {
+            var key = PortKey(device);
+            if (_portStates.TryGetValue(key, out var existing))
+                return existing;
+
+            var cfg = AppConfig.Load();
+            string ruleText = _defaultRuleText;
+            bool hasRule = false;
+
+            if (device is not null
+                && cfg.ChartRulesByPort is not null
+                && cfg.ChartRulesByPort.TryGetValue(device.Name, out var perPort)
+                && !string.IsNullOrWhiteSpace(perPort))
+            {
+                ruleText = perPort;
+                hasRule = true;
+            }
+            else if (!string.IsNullOrWhiteSpace(cfg.ChartRuleText))
+            {
+                ruleText = cfg.ChartRuleText!;
+                hasRule = true;
+            }
+
+            var hidden = new HashSet<string>(StringComparer.Ordinal);
+            if (device is not null
+                && cfg.HiddenChartTabsByPort is not null
+                && cfg.HiddenChartTabsByPort.TryGetValue(device.Name, out var perHidden)
+                && perHidden is not null)
+            {
+                foreach (var name in perHidden)
+                    if (!string.IsNullOrWhiteSpace(name)) hidden.Add(name);
+            }
+            else if (cfg.HiddenChartTabs is not null)
+            {
+                foreach (var name in cfg.HiddenChartTabs)
+                    if (!string.IsNullOrWhiteSpace(name)) hidden.Add(name);
+            }
+
+            var state = new PortChartState
+            {
+                RuleText = ruleText,
+                HiddenTabs = hidden,
+                HasRule = hasRule
+            };
+            _portStates[key] = state;
+            return state;
+        }
+
+        // 激活端口：恢复该端口自己的规则文本、隐藏状态与图表数据
+        private void ActivatePort(SerialDeviceInfo? device)
+        {
+            if (device is not null)
+                _chartDevice = device;
+
+            var state = GetOrCreateState(device);
+            PasteBox.Text = state.RuleText;
+            _hiddenTabNames.Clear();
+            foreach (var name in state.HiddenTabs)
+                _hiddenTabNames.Add(name);
+
+            if (state.HasRule)
+                RebuildRules();
+            else
+                ClearChartsOnly();
+        }
+
+        private void ClearChartsOnly()
+        {
+            _pendingGroups.Clear();
+            _groupPumpTimer.Stop();
+            ChartTabs.Items.Clear();
+            _tabs.Clear();
+            _recordTable = new DataTable();
+            RecordGrid.ItemsSource = null;
+            UpdateEmptyStates();
+        }
+
+        // 保存配置：把当前端口的规则文本持久化，下次打开自动重建
         private void BtnSave_Click(object sender, RoutedEventArgs e)
         {
             try
             {
                 var cfg = AppConfig.Load();
-                cfg.ChartRuleText = PasteBox.Text;
+                cfg.ChartRulesByPort ??= new();
+                cfg.ChartRulesByPort[PortKey(_chartDevice)] = PasteBox.Text;
                 cfg.Save();
-                DXMessageBox.Show("图表配置已保存，下次打开将自动加载。", "图表",
+
+                if (_chartDevice is not null)
+                {
+                    var state = GetOrCreateState(_chartDevice);
+                    state.RuleText = PasteBox.Text;
+                }
+
+                DXMessageBox.Show(
+                    $"图表配置已保存（端口 {PortKey(_chartDevice)}），下次打开将自动加载。", "图表",
                     MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
@@ -125,7 +233,20 @@ namespace MultiSerialTool.Views
         // 自动识别：从日志提炼“字段 = 数值”规则写回粘贴框，再按当前追加/重建模式解析
         private void BtnAutoDetect_Click(object sender, RoutedEventArgs e)
         {
-            string ruleText = BuildAutoRuleText(CollectSampleLines());
+            var sampleLines = CollectSampleLines();
+
+            // 粘贴框里已经是规则文本（含 {占位符}）而不是日志：自动识别无事可做，
+            // 直接按规则解析，避免再弹“未识别出…”，让人误以为规则写错了
+            if (sampleLines.Count == 0 && PasteBox.Text.IndexOf('{') >= 0)
+            {
+                if (ChkAppend.IsChecked == true)
+                    MergeRules();
+                else
+                    RebuildRules();
+                return;
+            }
+
+            string ruleText = BuildAutoRuleText(sampleLines);
             if (ruleText.Length == 0)
             {
                 DXMessageBox.Show(
@@ -168,6 +289,14 @@ namespace MultiSerialTool.Views
         {
             try
             {
+                if (_chartDevice is not null)
+                {
+                    var state = GetOrCreateState(_chartDevice);
+                    state.RuleText = PasteBox.Text;
+                    state.HasRule = !string.IsNullOrWhiteSpace(PasteBox.Text);
+                    state.HiddenTabs = new HashSet<string>(_hiddenTabNames, StringComparer.Ordinal);
+                }
+
                 var segments = SplitSegments(PasteBox.Text);
                 if (segments.Count == 0)
                 {
@@ -189,9 +318,10 @@ namespace MultiSerialTool.Views
                     ChartTabs.SelectedIndex = 0;
 
                 BindViewModel(DataContext as SerialWorkspaceViewModel);
+                SubscribeGroups(_chartDevice);
 
                 // 新表与空系列：回放当前数据源设备的历史 RX，恢复曲线与记录
-                Replay(_vm?.ChartLogGroups);
+                Replay(_chartDevice?.LogGroups ?? _vm?.ChartLogGroups);
             }
             catch (Exception ex)
             {
@@ -246,6 +376,13 @@ namespace MultiSerialTool.Views
         {
             try
             {
+                if (_chartDevice is not null)
+                {
+                    var state = GetOrCreateState(_chartDevice);
+                    state.RuleText = PasteBox.Text;
+                    state.HasRule = !string.IsNullOrWhiteSpace(PasteBox.Text);
+                }
+
                 var segments = SplitSegments(PasteBox.Text);
                 if (segments.Count == 0)
                 {
@@ -460,11 +597,18 @@ namespace MultiSerialTool.Views
         {
             try
             {
-                var cfg = AppConfig.Load();
-                cfg.HiddenChartTabs = _hiddenTabNames
+                var hidden = _hiddenTabNames
                     .OrderBy(n => n, StringComparer.Ordinal)
                     .ToList();
+
+                var cfg = AppConfig.Load();
+                cfg.HiddenChartTabsByPort ??= new();
+                cfg.HiddenChartTabsByPort[PortKey(_chartDevice)] = hidden;
                 cfg.Save();
+
+                if (_chartDevice is not null)
+                    GetOrCreateState(_chartDevice).HiddenTabs =
+                        new HashSet<string>(_hiddenTabNames, StringComparer.Ordinal);
             }
             catch (Exception ex)
             {
@@ -734,6 +878,10 @@ namespace MultiSerialTool.Views
             chart.CrosshairOptions = new CrosshairOptions
             {
                 SnapMode = CrosshairSnapMode.NearestArgument,
+                // 同一字段在数据中断处会拆成多条曲线段（每段是一条独立 Series），
+                // 默认“每条曲线各自一个标签框”会让一次悬停冒出好几个时间头（同一时刻的值被拆成两组），
+                // 因此改成所有曲线共用一个标签框，只显示光标所在的那个时间点
+                CrosshairLabelMode = CrosshairLabelMode.ShowCommonForAllSeries,
                 ShowCrosshairLabels = true,
                 ShowValueLabels = true,
                 ShowArgumentLabels = true,
@@ -954,58 +1102,52 @@ namespace MultiSerialTool.Views
             {
                 _vm.PropertyChanged += OnVmPropertyChanged;
             }
-            SwitchChartSource(_vm?.ChartLogGroups);
+            SwitchChartSource(_vm?.ChartSelectedDevice);
         }
 
         private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName == nameof(SerialWorkspaceViewModel.ChartLogGroups))
             {
-                SwitchChartSource(_vm?.ChartLogGroups);
+                SwitchChartSource(_vm?.ChartSelectedDevice);
             }
         }
 
         /// <summary>
-        /// 图表数据源设备切换：保留规则与数据列，清空曲线点和记录表行，
-        /// 重新订阅新设备并回填其历史归组。原始日志仍保留在设备上，不丢失。
+        /// 图表数据源设备切换：保存旧端口规则草稿，加载新端口自己的规则文本、
+        /// 隐藏页签与数据（每个端口的图表解析规则与数据互不相干）。
         /// </summary>
-        private void SwitchChartSource(INotifyCollectionChanged? groups)
+        private void SwitchChartSource(SerialDeviceInfo? device)
         {
-            if (ReferenceEquals(_subscribedGroups, groups))
+            if (ReferenceEquals(_chartDevice, device))
                 return;
 
-            ClearChartData();
-            UnbindGroups();
-
-            _subscribedGroups = groups;
-            if (groups is INotifyCollectionChanged nc)
-                nc.CollectionChanged += OnGroupsChanged;
-
-            Replay(groups);
-        }
-
-        // 清空曲线点与记录表行（保留规则、页签与数据列）
-        private void ClearChartData()
-        {
-            foreach (var tab in _tabs)
+            if (_loaded && _chartDevice is not null)
             {
-                foreach (var f in tab.Fields)
-                {
-                    foreach (var series in f.Segments)
-                        series.Points.Clear();
-                    f.RawPoints.Clear();
-                    f.HasData = false;
-                    f.Min = double.MaxValue;
-                    f.Max = double.MinValue;
-                    f.LastTime = null;
-                    f.GapSamples.Clear();
-                }
-
-                ApplyAxes(tab);
+                var oldState = GetOrCreateState(_chartDevice);
+                oldState.RuleText = PasteBox.Text;
+                oldState.HiddenTabs =
+                    new HashSet<string>(_hiddenTabNames, StringComparer.Ordinal);
             }
 
-            if (_recordTable is not null && _recordTable.Rows.Count > 0)
-                _recordTable.Rows.Clear();
+            UnbindGroups();
+            _chartDevice = device;
+            SubscribeGroups(device);
+
+            if (!_loaded)
+                return;
+
+            ActivatePort(device);
+        }
+
+        private void SubscribeGroups(SerialDeviceInfo? device)
+        {
+            if (_subscribedGroups is not null
+                || device?.LogGroups is not INotifyCollectionChanged groups)
+                return;
+
+            _subscribedGroups = groups;
+            groups.CollectionChanged += OnGroupsChanged;
         }
 
         /// <summary>
@@ -1016,6 +1158,9 @@ namespace MultiSerialTool.Views
         {
             if (groups is not IEnumerable<ReportGroup> reportGroups)
                 return;
+
+            _pendingGroups.Clear();
+            _groupPumpTimer.Stop();
 
             foreach (var group in reportGroups)
             {
@@ -1030,6 +1175,8 @@ namespace MultiSerialTool.Views
                 nc.CollectionChanged -= OnGroupsChanged;
             }
             _subscribedGroups = null;
+            _pendingGroups.Clear();
+            _groupPumpTimer.Stop();
         }
 
         private void OnGroupsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -1039,22 +1186,45 @@ namespace MultiSerialTool.Views
                 return;
             }
 
-            foreach (var item in e.NewItems)
+            void Enqueue()
             {
-                if (item is not ReportGroup group)
+                foreach (var item in e.NewItems)
                 {
-                    continue;
+                    if (item is ReportGroup group)
+                    {
+                        _pendingGroups.Enqueue(group);
+                        while (_pendingGroups.Count > MaxPendingGroups)
+                            _pendingGroups.Dequeue();
+                    }
                 }
 
-                if (!Dispatcher.CheckAccess())
-                {
-                    Dispatcher.Invoke(() => ProcessGroup(group));
-                }
-                else
-                {
-                    ProcessGroup(group);
-                }
+                if (_pendingGroups.Count > 0 && !_groupPumpTimer.IsEnabled)
+                    _groupPumpTimer.Start();
             }
+
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(Enqueue);
+            }
+            else
+            {
+                Enqueue();
+            }
+        }
+
+        /// <summary>定时批量消费待处理归组：每批最多占用约 12ms，剩余留到下个周期保持界面响应</summary>
+        private void OnGroupPumpTick(object? sender, EventArgs e)
+        {
+            _groupPumpTimer.Stop();
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (_pendingGroups.Count > 0 && sw.ElapsedMilliseconds < 12)
+            {
+                ProcessGroup(_pendingGroups.Dequeue());
+            }
+
+            if (_pendingGroups.Count > 0)
+                _groupPumpTimer.Start();
         }
 
         // 时间刻度切换：自动/秒/分钟/小时/天，应用到所有图表的横轴（每个轴独立实例，避免共享）。
@@ -1194,6 +1364,16 @@ namespace MultiSerialTool.Views
             var raw = field.RawOf(series);
             raw.Points.Add((time, value));
 
+            if (raw.Points.Count > MaxRawPointsPerSeries)
+            {
+                int remove = Math.Min(
+                    raw.Points.Count - MaxRawPointsPerSeries + ChartTrimBatch,
+                    raw.Points.Count);
+                raw.Points.RemoveRange(0, remove);
+                RebuildSeries(field, IsReducedScale);
+                return;
+            }
+
             if (!IsReducedScale)
             {
                 series.Points.Add(new SeriesPoint(time, value));
@@ -1317,6 +1497,23 @@ namespace MultiSerialTool.Views
             if (row is not null)
             {
                 _recordTable.Rows.Add(row);
+                TrimRecordTable();
+            }
+        }
+
+        /// <summary>记录表行数超限时批量丢弃最旧记录，避免长时间运行无限增长</summary>
+        private void TrimRecordTable()
+        {
+            int overflow = _recordTable.Rows.Count - MaxRecordRows;
+            if (overflow <= 0)
+            {
+                return;
+            }
+
+            int remove = Math.Min(_recordTable.Rows.Count, overflow + ChartTrimBatch);
+            for (int i = 0; i < remove; i++)
+            {
+                _recordTable.Rows.RemoveAt(0);
             }
         }
 
@@ -1431,6 +1628,16 @@ namespace MultiSerialTool.Views
             public string Key { get; set; } = string.Empty;
             public string Legend { get; set; } = string.Empty;
             public Regex ValueRegex { get; set; } = RegexValue();
+        }
+
+        // 单个端口的独立图表状态
+        private sealed class PortChartState
+        {
+            public string RuleText { get; set; } = string.Empty;
+            public HashSet<string> HiddenTabs { get; set; } =
+                new(StringComparer.Ordinal);
+            // 该端口是否已有可自动重建的规则（保存过或本次已解析）
+            public bool HasRule { get; set; }
         }
 
         // 单个图表页签运行时

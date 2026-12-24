@@ -123,6 +123,42 @@ public class SerialWorkspaceViewModel : ViewModelBase
         }
     }
 
+    private bool _isModbusRtu;
+    /// <summary>Modbus RTU 模式：发送框按整帧 HEX 发出，不追加行尾；接收按 RTU 帧长切分</summary>
+    public bool IsModbusRtu
+    {
+        get => _isModbusRtu;
+        set
+        {
+            if (SetProperty(ref _isModbusRtu, value))
+            {
+                _workspaceState.IsModbusRtu = value;
+                _workspaceState.Save();
+                if (value)
+                    IsHexDisplay = true;
+                ModbusRtuModeChanged?.Invoke(value);
+            }
+        }
+    }
+
+    /// <summary>Modbus RTU 模式变化事件：外层据此切换各端口成帧器</summary>
+    public event Action<bool>? ModbusRtuModeChanged;
+
+    private bool _autoCrc16 = true;
+    /// <summary>Modbus RTU 发送自动追加 CRC16；关闭时按输入字节原样发送（校验由用户自行计算）</summary>
+    public bool AutoCrc16
+    {
+        get => _autoCrc16;
+        set
+        {
+            if (SetProperty(ref _autoCrc16, value))
+            {
+                _workspaceState.AutoCrc16 = value;
+                _workspaceState.Save();
+            }
+        }
+    }
+
     private NewLineOption _newLineOption;
     /// <summary>手动发送框追加的行尾（跨重启保留）；规则命令的行尾由命令自身配置决定</summary>
     public NewLineOption NewLineOption
@@ -411,6 +447,8 @@ public class SerialWorkspaceViewModel : ViewModelBase
             HasNoRule = true;   // 启动即无规则：侧边栏仍允许加临时命令
 
         _isHexDisplay = _workspaceState.IsHexDisplay;
+        _isModbusRtu = _workspaceState.IsModbusRtu;
+        _autoCrc16 = _workspaceState.AutoCrc16;
         _newLineOption = Enum.IsDefined(_workspaceState.NewLineOption)
             ? _workspaceState.NewLineOption
             : NewLineOption.CRLF;
@@ -1066,6 +1104,12 @@ public class SerialWorkspaceViewModel : ViewModelBase
         if (_device is null || string.IsNullOrEmpty(SendText))
             return;
 
+        if (IsModbusRtu)
+        {
+            SendModbusRtu();
+            return;
+        }
+
         if (IsHexDisplay)
         {
             if (!TryParseHexPayload(SendText, out var hex))
@@ -1093,6 +1137,53 @@ public class SerialWorkspaceViewModel : ViewModelBase
         TxSubmitted?.Invoke(SerialTxPayload.FromText(text));
         LogService.Current.Info("Serial", "SendData",
             text.Replace("\r", "\\r").Replace("\n", "\\n"));
+    }
+
+    /// <summary>
+    /// Modbus RTU 整帧发送：输入框可写帧体（自动追加 CRC16）、含 [CRC16] 占位符的帧，
+    /// 或已算好校验的完整报文（原样整帧写出，不追加行尾）。
+    /// </summary>
+    private void SendModbusRtu()
+    {
+        string frame;
+        try
+        {
+            if (ChecksumEncoder.ContainsPlaceholder(SendText))
+            {
+                frame = ChecksumEncoder.EncodeHex(SendText);
+            }
+            else if (!TryParseHexPayload(SendText, out var hex))
+            {
+                ShowHexFormatError();
+                return;
+            }
+            else
+            {
+                frame = AutoCrc16 ? ModbusRtu.AppendCrc(hex) : hex;
+            }
+        }
+        catch (Exception)
+        {
+            ShowHexFormatError();
+            return;
+        }
+
+        if (string.IsNullOrEmpty(frame))
+            return;
+
+        _device!.Composer.Commit();
+        RaisePropertyChanged(nameof(SendText));
+        TxSubmitted?.Invoke(SerialTxPayload.FromHex(frame));
+        LogService.Current.Info("Serial", "SendData", frame);
+    }
+
+    private static void ShowHexFormatError()
+    {
+        System.Windows.MessageBox.Show(
+            Loc.T("HEX 数据格式错误：请按 41 42 或 4142 的十六进制形式输入"),
+            Loc.T("发送失败"),
+            System.Windows.MessageBoxButton.OK,
+            System.Windows.MessageBoxImage.Warning);
     }
 
     /// <summary>文本模式追加的行尾原文</summary>

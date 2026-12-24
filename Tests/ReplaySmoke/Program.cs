@@ -199,6 +199,7 @@ internal static class Program
             await (Task)load.Invoke(window, new object[] { chartTxt })!;
             start.Invoke(window, new object?[] { window, new RoutedEventArgs() });
 
+            await WaitForChartPointsAsync(chartView, 6);
             Check("图表解析导入的 RX 数据（2 行 × 3 字段）",
                   GetChartPointCount(chartView) == 6,
                   $"points={GetChartPointCount(chartView)}");
@@ -209,6 +210,7 @@ internal static class Program
             workspace.ReplayRx(new DateTime(2026, 12, 11, 10, 0, 2),
                 Encoding.UTF8.GetBytes("Voltage = 300.00, Current = 0.60, Power = 150.00"),
                 logEntry: false);
+            await WaitForChartPointsAsync(chartView, 9);
             Check("图表注入可只喂图表不写日志",
                   device.LogGroups.Count == beforeGroupOnly + 1
                   && device.LogEntries.Count == beforeLogOnly
@@ -240,6 +242,7 @@ internal static class Program
             workspace.ReplayRx(new DateTime(2026, 12, 11, 10, 0, 3),
                 Encoding.UTF8.GetBytes("Voltage = 310.00, Current = 0.70, Power = 160.00"),
                 logEntry: false);
+            await WaitForChartPointsAsync(chartView, 12);
 
             Check("隐藏页签后页签移除且显示全部隐藏提示",
                   tabItemCount == 1 && tabItemCountAfterHide == 0 &&
@@ -358,6 +361,16 @@ internal static class Program
     {
         Console.WriteLine($"[{(ok ? "PASS" : "FAIL")}] {name}  {detail}");
         if (ok) _pass++; else _fail++;
+    }
+
+    /// <summary>图表实时归组按定时批处理刷新，等待目标点数出现后再断言</summary>
+    private static async Task<bool> WaitForChartPointsAsync(ChartView view, int expected, int timeoutMs = 2000)
+    {
+        var deadline = DateTime.Now.AddMilliseconds(timeoutMs);
+        while (GetChartPointCount(view) != expected && DateTime.Now < deadline)
+            await Task.Delay(25);
+
+        return GetChartPointCount(view) == expected;
     }
 
     /// <summary>反射读取图表所有页签的曲线点总数（私有运行时结构，仅冒烟使用）</summary>

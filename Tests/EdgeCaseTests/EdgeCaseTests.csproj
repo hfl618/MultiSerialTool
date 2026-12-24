@@ -7,12 +7,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>EdgeCaseTests</AssemblyName>
+    <MainBinDir Condition="'$(MainBinDir)' == ''">..\..\bin\Debug\net9.0-windows</MainBinDir>
   </PropertyGroup>
 
   <!-- 与 LoopbackTest 一致：dll 引用避免 ProjectReference 触发 CS0579；改主项目后先构建主项目 -->
   <ItemGroup>
     <Reference Include="MultiSerialTool-hfl">
-      <HintPath>..\..\bin\Debug\net9.0-windows\MultiSerialTool-hfl.dll</HintPath>
+      <HintPath>$(MainBinDir)\MultiSerialTool-hfl.dll</HintPath>
     </Reference>
   </ItemGroup>
 

@@ -12,7 +12,7 @@ namespace MultiSerialTool.Protocols.Serial
     /// <summary>
     /// SerialWorkspaceView.xaml 的交互逻辑
     /// </summary>
-    public partial class SerialWorkspaceView : System.Windows.Controls.UserControl
+    public partial class SerialWorkspaceView : System.Windows.Controls.UserControl, IFindHost
     {
         // ===== 公共查找弹窗接入状态 =====
         private FindDialog? _findDialog;
@@ -24,6 +24,24 @@ namespace MultiSerialTool.Protocols.Serial
             InitializeComponent();
             DataContextChanged += OnDataContextChanged;
             PreviewKeyDown += OnPreviewKeyDown;
+            Unloaded += (_, _) => CloseFindDialog();
+        }
+
+        /// <summary>供主窗口按当前页面路由 Ctrl+F</summary>
+        public void OpenFind() => OpenFindDialog();
+
+        /// <summary>供主窗口在切换页面时关闭本页查找</summary>
+        public void CloseFind() => CloseFindDialog();
+
+        private void CloseFindDialog()
+        {
+            if (_findDialog is not null)
+            {
+                _findDialog.Close();
+                return;
+            }
+
+            CleanupFindDialog();
         }
 
         /// <summary>Ctrl + F 快捷打开查找弹窗</summary>
@@ -54,8 +72,14 @@ namespace MultiSerialTool.Protocols.Serial
         private bool _plainAutoScrollPending;
         private bool _logAutoScrollPending;
 
+        /// <summary>纯文本视图最多保留的段落数，超出丢弃最旧段落避免 FlowDocument 无限增长</summary>
+        private const int MaxPlainLines = 2000;
+
         /// <summary>纯文本视图中每条日志对应的段落，供查找定位滚动</summary>
         private readonly Dictionary<LogEntry, System.Windows.Documents.Paragraph> _plainParagraphs = new();
+
+        /// <summary>纯文本段落入队顺序，用于超限时同步移除最旧段落</summary>
+        private readonly Queue<LogEntry> _plainLineOrder = new();
 
         /// <summary>上次渲染纯文本时使用的查找状态，用于判断是否需要重绘高亮</summary>
         private string _plainRenderedQuery = string.Empty;
@@ -90,6 +114,7 @@ namespace MultiSerialTool.Protocols.Serial
             PlainLogBox.Visibility = Visibility.Collapsed;
             PlainLogBox.Document.Blocks.Clear();
             _plainParagraphs.Clear();
+            _plainLineOrder.Clear();
         }
 
         /// <summary>
@@ -104,6 +129,7 @@ namespace MultiSerialTool.Protocols.Serial
                 PagePadding = new Thickness(0)
             };
             _plainParagraphs.Clear();
+            _plainLineOrder.Clear();
 
             string query = vm?.FindHighlightQuery ?? string.Empty;
             FindMatchMode mode = vm?.FindHighlightMode ?? FindMatchMode.Contains;
@@ -112,12 +138,17 @@ namespace MultiSerialTool.Protocols.Serial
 
             if (vm?.CurrentLogEntries is { } entries)
             {
+                var visible = new List<LogEntry>();
                 foreach (var entry in entries)
                 {
                     if (filter && _findVm is not null && !_findVm.Matches(entry))
                         continue;
-                    AppendPlainLine(doc, entry, vm.IsHexDisplay, query, mode, matchCase);
+                    visible.Add(entry);
                 }
+
+                int start = Math.Max(0, visible.Count - MaxPlainLines);
+                for (int i = start; i < visible.Count; i++)
+                    AppendPlainLine(doc, visible[i], vm.IsHexDisplay, query, mode, matchCase);
             }
 
             _plainRenderedQuery = query;
@@ -155,9 +186,9 @@ namespace MultiSerialTool.Protocols.Serial
                 appended = true;
             }
 
-            if (appended && atBottom)
+            if (appended && atBottom && !_plainAutoScrollPending)
             {
-                // 追加后布局尚未更新，立即 ScrollToEnd 会停在旧的文档末尾
+                // 已有排队的滚动请求时不重复投递，由先入队的那次滚到最新末尾
                 _plainAutoScrollPending = true;
                 Dispatcher.BeginInvoke(
                     new System.Action(() =>
@@ -221,6 +252,19 @@ namespace MultiSerialTool.Protocols.Serial
             }
 
             _plainParagraphs[entry] = paragraph;
+            _plainLineOrder.Enqueue(entry);
+            TrimPlainDocument(doc);
+        }
+
+        /// <summary>纯文本段落超过上限时移除最旧段落</summary>
+        private void TrimPlainDocument(System.Windows.Documents.FlowDocument doc)
+        {
+            while (_plainLineOrder.Count > MaxPlainLines)
+            {
+                var oldest = _plainLineOrder.Dequeue();
+                if (_plainParagraphs.Remove(oldest, out var paragraph))
+                    doc.Blocks.Remove(paragraph);
+            }
         }
 
         /// <summary>单条日志的纯文本形式，与复制内容格式一致</summary>
@@ -254,10 +298,10 @@ namespace MultiSerialTool.Protocols.Serial
         {
             if (e.Action != NotifyCollectionChangedAction.Add || e.NewItems is null)
                 return;
-            if (IsPlainMode || !(_logAutoScrollPending || IsLogListAtBottom()))
+            if (IsPlainMode || _logAutoScrollPending || !IsLogListAtBottom())
                 return;
 
-            // 与纯文本一致：等条目容器生成后再滚动，否则最后一条还没进入视图
+            // 已有排队的滚动请求时不重复投递；等条目容器生成后再滚动
             _logAutoScrollPending = true;
             Dispatcher.BeginInvoke(
                 new System.Action(() =>
@@ -606,7 +650,7 @@ namespace MultiSerialTool.Protocols.Serial
 
         private void OnFindCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
-            _findVm?.Refresh();
+            _findVm?.ScheduleRefresh();
         }
 
         /// <summary>弹窗关闭：移除过滤器并退订事件，恢复列表完整显示</summary>

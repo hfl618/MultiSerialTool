@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Ports;
@@ -35,9 +34,6 @@ public sealed class SerialConnection : IDisposable
 
     /// <summary>原始字节流缓冲，线程安全</summary>
     private readonly ConcurrentQueue<byte> _rawBuffer = new();
-
-    /// <summary>分块接收记录（每次 DataReceived 一条），在 UI 线程上更新</summary>
-    public ObservableCollection<SerialRawChunk> ReceivedChunks { get; } = new();
 
     /// <summary>每收到一块数据时触发，回调已封送到 UI 线程</summary>
     public event Action<SerialRawChunk>? ChunkReceived;
@@ -300,11 +296,7 @@ public sealed class SerialConnection : IDisposable
                 Bytes = actual
             };
 
-            DispatchOnUi(() =>
-            {
-                ReceivedChunks.Add(chunk);
-                ChunkReceived?.Invoke(chunk);
-            });
+            DispatchOnUi(() => ChunkReceived?.Invoke(chunk));
         }
         catch (Exception ex)
         {
@@ -342,13 +334,17 @@ public sealed class SerialConnection : IDisposable
             dispatcher.BeginInvoke(new Action(() => Faulted?.Invoke(ex)));
     }
 
+    /// <summary>
+    /// 投递到 UI 线程。使用异步 BeginInvoke，串口接收线程不等待 UI 处理完，
+    /// 避免 UI 短暂卡顿时阻塞读取导致驱动缓冲区溢出丢字节；同一 Dispatcher 内仍保持先后顺序。
+    /// </summary>
     private static void DispatchOnUi(Action action)
     {
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.CheckAccess())
             action();
         else
-            dispatcher.Invoke(action);
+            dispatcher.BeginInvoke(action);
     }
 
     /// <summary>写入原始字节环形缓冲，超容量时丢弃最旧数据</summary>

@@ -78,6 +78,21 @@
                                       ToolTip="{loc:Translate 勾选后发送框内容按十六进制解析为字节，日志以 HEX 显示}"
                                       IsChecked="{Binding IsHexDisplay}"/>
 
+                            <!-- Modbus RTU 模式：整帧发包，不追加行尾；接收按功能码切整帧 -->
+                            <CheckBox VerticalAlignment="Center"
+                                      Margin="0,0,12,0"
+                                      Content="{loc:Translate Modbus RTU}"
+                                      ToolTip="{loc:Translate 勾选后发送框按 Modbus RTU 整帧发送，不追加行尾；接收按功能码推算帧长整帧切分}"
+                                      IsChecked="{Binding IsModbusRtu}"/>
+
+                            <!-- 自动 CRC16：开=追加校验；关=按输入整帧原样发送 -->
+                            <CheckBox VerticalAlignment="Center"
+                                      Margin="0,0,12,0"
+                                      Content="{loc:Translate 自动CRC16}"
+                                      ToolTip="{loc:Translate 勾选后自动计算并追加 CRC16（低字节在前）；取消勾选则按输入字节原样发送，校验由你自己算好填入}"
+                                      IsChecked="{Binding AutoCrc16}"
+                                      IsEnabled="{Binding IsModbusRtu}"/>
+
                             <!-- 纯文本模式：整段日志放进只读文本框，可自由选中任意片段 -->
                             <CheckBox x:Name="PlainModeToggle" VerticalAlignment="Center"
                                       Margin="0,0,12,0"
@@ -142,6 +157,8 @@
                          FontSize="13"
                          FontFamily="Consolas"
                          SelectionMode="Extended"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
                          PreviewMouseWheel="LogList_PreviewMouseWheel"
                          PreviewKeyDown="LogList_PreviewKeyDown"
                          PreviewMouseRightButtonDown="LogList_PreviewMouseRightButtonDown"

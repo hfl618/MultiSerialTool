@@ -457,6 +457,22 @@ else
         RealtimeFileRecorder.Current.CloseAll();
         Check("记录器-关闭实时写入不落盘",
             !File.Exists(Path.Combine(recorderDir, $"off_{testPortName}.csv")));
+
+        // 队列写入：一次入队大量数据后 CloseAll，必须全部落盘不丢行
+        FileRuleStore.Save(deviceKey, new FileExportRule
+        {
+            RealtimeEnabled = true,
+            Directory = recorderDir,
+            FileName = "bulk_{port}",
+            Format = FileExportFormats.Csv
+        });
+        const int bulkCount = 500;
+        for (int i = 0; i < bulkCount; i++)
+            RealtimeFileRecorder.Current.Write(device, isTx: i % 2 == 0, time, "41 42", "AB");
+        RealtimeFileRecorder.Current.CloseAll();
+        string bulkPath = Path.Combine(recorderDir, $"bulk_{testPortName}.csv");
+        int bulkLines = File.Exists(bulkPath) ? File.ReadAllLines(bulkPath).Length : -1;
+        Check("记录器-队列冲刷无丢失", bulkLines == bulkCount + 1, $"行数 {bulkLines}");
     }
     finally
     {
@@ -475,6 +491,7 @@ Check("扩展名映射", FileExportFormats.GetExtension(FileExportFormats.Csv) =
                    && FileExportFormats.GetExtension(FileExportFormats.Json) == ".jsonl");
 Check("下拉选项顺序", string.Join(",", FileExportFormats.All) == "csv,txt,hex,json");
 Check("默认导出目录在文档下", AppPaths.DefaultExportDirectory.Contains("MultiSerialTool"));
+Check("默认规则开启实时写入", FileRuleStore.CreateDefault().RealtimeEnabled);
 
 // ================= F. 更新清单与版本比较 =================
 Console.WriteLine();

@@ -14,6 +14,12 @@ public sealed class ReportGrouper : IDisposable
     private static readonly Regex AnchorRegex =
         new(@"^\s*-{5,}\s*\d{4}-\d{2}-\d{2}", RegexOptions.Compiled);
 
+    /// <summary>单组最多容纳的 RX 单元数；连续无锚点文本流达到上限时自动封组</summary>
+    private const int MaxGroupUnits = 500;
+
+    /// <summary>单组最大原始字节数；避免设备持续输出且间隔小于空闲阈值时单组无限增长</summary>
+    private const int MaxGroupBytes = 256 * 1024;
+
     private readonly DispatcherTimer _idleTimer;
     private ReportGroup? _current;
 
@@ -45,6 +51,11 @@ public sealed class ReportGrouper : IDisposable
 
         bool isAnchor = AnchorRegex.IsMatch(unit.Text);
         if (isAnchor)
+            Flush();
+
+        if (_current is not null
+            && (_current.Units.Count >= MaxGroupUnits
+                || _current.TotalBytes + unit.Bytes.Length > MaxGroupBytes))
             Flush();
 
         _current ??= new ReportGroup { Time = unit.Time };

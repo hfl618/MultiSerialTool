@@ -9,25 +9,37 @@ namespace MultiSerialTool.Services;
 
 /// <summary>
 /// 串口数据实时落盘记录器（单例）。每台设备维护独立的追加流，
-/// 支持 CSV / TXT / HEX / JSON Lines 四种结构，线程安全（串口回调在后台线程）。
-/// 规则变更时自动关闭旧流，下次写入按新规则重开；同一设备同一天始终追加同一个文件，跨天才切新文件。
+/// 支持 CSV / TXT / HEX / JSON Lines 四种结构。
+/// 写入调用只入队后立即返回，由单独后台线程按顺序落盘，
+/// 避免磁盘 IO 阻塞 UI 线程与串口接收；规则变更与关闭请求同样按队列顺序处理。
+/// 同一设备同一天始终追加同一个文件，跨天才切新文件。
 /// </summary>
 public sealed class RealtimeFileRecorder
 {
     /// <summary>单例</summary>
     public static RealtimeFileRecorder Current { get; } = new();
 
-    /// <summary>每设备写入状态（按设备 Key 索引）</summary>
+    /// <summary>每设备写入状态（按设备 Key 索引，仅后台写入线程访问）</summary>
     private readonly ConcurrentDictionary<string, WriterState> _states = new();
+
+    private readonly BlockingCollection<Command> _queue = new(new ConcurrentQueue<Command>());
+    private readonly Thread _worker;
 
     private RealtimeFileRecorder()
     {
         FileRuleStore.RuleChanged += OnRuleChanged;
+        _worker = new Thread(ProcessLoop)
+        {
+            IsBackground = true,
+            Name = "RealtimeFileRecorder",
+            Priority = ThreadPriority.BelowNormal
+        };
+        _worker.Start();
     }
 
     /// <summary>
-    /// 记录一条收发消息。未启用实时写入时直接返回；
-    /// 内部按设备规则惰性打开/切换文件并追加一行。
+    /// 记录一条收发消息。只入队不等待落盘；未启用实时写入时由后台线程直接跳过。
+    /// 设备名与 Key 在调用线程取快照，避免后台执行时设备对象已被修改。
     /// </summary>
     public void Write(SerialDeviceInfo device, bool isTx, DateTime time,
                       string hex, string text)
@@ -36,64 +48,114 @@ public sealed class RealtimeFileRecorder
             return;
 
         string key = DeviceKeyProvider.GetKey(device);
-        var state = _states.GetOrAdd(key, _ => new WriterState());
+        string name = device.Name;
+        Enqueue(new WriteCommand(key, name, isTx, time, hex ?? string.Empty, text ?? string.Empty));
+    }
 
-        lock (state.Sync)
+    private void Enqueue(Command command)
+    {
+        try
+        {
+            _queue.Add(command);
+        }
+        catch (InvalidOperationException)
+        {
+            // 队列已结束（退出阶段），丢弃后续写入
+        }
+    }
+
+    private void ProcessLoop()
+    {
+        foreach (var command in _queue.GetConsumingEnumerable())
         {
             try
             {
-                var rule = state.Rule ??= FileRuleStore.Load(key);
-                if (!rule.RealtimeEnabled)
+                switch (command)
                 {
-                    state.Close();
-                    return;
+                    case WriteCommand w:
+                        HandleWrite(w);
+                        break;
+
+                    case RuleChangedCommand r:
+                        HandleRuleChanged(r.Key);
+                        break;
+
+                    case CloseAllCommand c:
+                        try
+                        {
+                            CloseAllStates();
+                        }
+                        finally
+                        {
+                            c.Done.Set();
+                        }
+                        break;
                 }
-
-                string effectiveHex = !string.IsNullOrEmpty(hex)
-                    ? hex
-                    : BitConverter.ToString(Encoding.UTF8.GetBytes(text ?? string.Empty))
-                                  .Replace('-', ' ');
-                string effectiveText = text ?? string.Empty;
-
-                string path = BuildPath(rule, device, key, state.StampFor(time));
-                if (state.Writer is null || !string.Equals(state.Path, path, StringComparison.OrdinalIgnoreCase))
-                {
-                    state.Close();
-                    Open(path, rule.Format, state);
-                }
-
-                string dir = isTx ? "TX" : "RX";
-
-                // 打开后的第一条数据才计入历史，避免开关切换留下空记录
-                if (state.Record is null)
-                {
-                    state.StartOffset = state.Writer!.BaseStream.Length;
-                    state.Record = ExportHistoryStore.Begin(key, device.Name, path);
-                }
-
-                AppendLine(state, rule.Format, time, dir, effectiveHex, effectiveText);
-                state.LineCount++;
             }
             catch (Exception ex)
             {
-                LogService.Current.Error("Export", $"实时写入失败 {key}：{ex.Message}");
-                state.Close();
+                LogService.Current.Error("Export", $"实时写入线程异常：{ex.Message}");
             }
         }
     }
 
-    /// <summary>规则变更：清缓存并关闭旧流，下次写入按新规则重开</summary>
-    private void OnRuleChanged(string key)
+    /// <summary>按设备规则惰性打开/切换文件并追加一行（仅后台写入线程调用）</summary>
+    private void HandleWrite(WriteCommand cmd)
+    {
+        var state = _states.GetOrAdd(cmd.Key, _ => new WriterState());
+        try
+        {
+            var rule = state.Rule ??= FileRuleStore.Load(cmd.Key);
+            if (!rule.RealtimeEnabled)
+            {
+                state.Close();
+                return;
+            }
+
+            string effectiveHex = !string.IsNullOrEmpty(cmd.Hex)
+                ? cmd.Hex
+                : BitConverter.ToString(Encoding.UTF8.GetBytes(cmd.Text))
+                              .Replace('-', ' ');
+            string effectiveText = cmd.Text;
+
+            string path = BuildPath(rule, cmd.DeviceName, cmd.Key, state.StampFor(cmd.Time));
+            if (state.Writer is null || !string.Equals(state.Path, path, StringComparison.OrdinalIgnoreCase))
+            {
+                state.Close();
+                Open(path, rule.Format, state);
+            }
+
+            string dir = cmd.IsTx ? "TX" : "RX";
+
+            // 打开后的第一条数据才计入历史，避免开关切换留下空记录
+            if (state.Record is null)
+            {
+                state.StartOffset = state.Writer!.BaseStream.Length;
+                state.Record = ExportHistoryStore.Begin(cmd.Key, cmd.DeviceName, path);
+            }
+
+            AppendLine(state, rule.Format, cmd.Time, dir, effectiveHex, effectiveText);
+            state.LineCount++;
+        }
+        catch (Exception ex)
+        {
+            LogService.Current.Error("Export", $"实时写入失败 {cmd.Key}：{ex.Message}");
+            state.Close();
+        }
+    }
+
+    /// <summary>规则变更：清缓存并关闭旧流，下次写入按新规则重开（仅后台写入线程调用）</summary>
+    private void HandleRuleChanged(string key)
     {
         if (!_states.TryGetValue(key, out var state))
             return;
 
-        lock (state.Sync)
-        {
-            state.Rule = null;
-            state.Close();
-        }
+        state.Rule = null;
+        state.Close();
     }
+
+    /// <summary>规则变更事件（任意线程）：入队，保证与写入顺序一致</summary>
+    private void OnRuleChanged(string key) => Enqueue(new RuleChangedCommand(key));
 
     /// <summary>打开追加流，CSV 写入表头与 BOM</summary>
     private static void Open(string path, string format, WriterState state)
@@ -112,6 +174,7 @@ public sealed class RealtimeFileRecorder
                 stream.Write(Encoding.UTF8.Preamble);
         }
 
+        // AutoFlush 保证每行写入后立即交给系统缓存，进程崩溃时已写行仍在文件中
         state.Writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
         state.Path = path;
 
@@ -154,7 +217,7 @@ public sealed class RealtimeFileRecorder
     }
 
     /// <summary>计算完整文件路径（应用占位符并清洗文件名）</summary>
-    private static string BuildPath(FileExportRule rule, SerialDeviceInfo device,
+    private static string BuildPath(FileExportRule rule, string deviceName,
                                     string deviceKey, DateTime stamp)
     {
         string template = string.IsNullOrWhiteSpace(rule.FileName)
@@ -162,7 +225,7 @@ public sealed class RealtimeFileRecorder
             : rule.FileName.Trim();
 
         string name = template
-            .Replace("{port}", device.Name)
+            .Replace("{port}", deviceName)
             .Replace("{device}", deviceKey)
             .Replace("{datetime}", stamp.ToString("yyyyMMdd_HHmmss"))
             .Replace("{date}", stamp.ToString("yyyyMMdd"))
@@ -186,22 +249,43 @@ public sealed class RealtimeFileRecorder
         return value;
     }
 
-    /// <summary>应用退出时统一刷新关闭全部流</summary>
+    /// <summary>
+    /// 冲刷并关闭全部流：先让后台线程处理完队列中已有写入，再关闭句柄并结算导出历史。
+    /// 应用退出与致命异常终止前必须调用。
+    /// </summary>
     public void CloseAll()
     {
-        foreach (var state in _states.Values)
+        if (!_worker.IsAlive)
         {
-            lock (state.Sync)
-                state.Close();
+            CloseAllStates();
+            return;
         }
+
+        using var done = new ManualResetEventSlim(false);
+        Enqueue(new CloseAllCommand(done));
+        if (!done.Wait(TimeSpan.FromSeconds(10)))
+            LogService.Current.Warn("Export", "关闭实时导出文件超时，队列中可能仍有未落盘数据");
     }
 
-    /// <summary>单设备写入状态</summary>
+    private void CloseAllStates()
+    {
+        foreach (var state in _states.Values)
+            state.Close();
+    }
+
+    /// <summary>写入队列命令</summary>
+    private abstract record Command;
+
+    private sealed record WriteCommand(
+        string Key, string DeviceName, bool IsTx, DateTime Time, string Hex, string Text) : Command;
+
+    private sealed record RuleChangedCommand(string Key) : Command;
+
+    private sealed record CloseAllCommand(ManualResetEventSlim Done) : Command;
+
+    /// <summary>单设备写入状态，仅后台写入线程访问</summary>
     private sealed class WriterState
     {
-        /// <summary>该设备的并发锁</summary>
-        public object Sync { get; } = new();
-
         /// <summary>当前追加写入器；null 表示未打开</summary>
         public StreamWriter? Writer { get; set; }
 

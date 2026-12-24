@@ -2,7 +2,9 @@ using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using MultiSerialTool.Models;
+using MultiSerialTool.Protocols.Mqtt;
 using MultiSerialTool.Protocols.Serial;
+using MultiSerialTool.Shared;
 using MultiSerialTool.Shared.Find;
 
 int pass = 0, fail = 0;
@@ -294,6 +296,512 @@ Check("Chart-下划线自动识别 生成规则可回匹配",
 // ============================================================
 Check("AppInfo-三段版本号", AppInfo.Version.Split('.').Length == 3, $"Version={AppInfo.Version}");
 Check("AppInfo-完整命名格式", AppInfo.FullName == $"MultiSerialTool-{AppInfo.Version}-hfl", $"FullName={AppInfo.FullName}");
+
+// ============================================================
+// 6. Modbus RTU —— 追加 CRC / 应答帧长推算 / 成帧
+// ============================================================
+Check("Modbus-追加CRC16(低字节在前)",
+    ModbusRtu.AppendCrc("01 03 00 00 00 0A") == "01 03 00 00 00 0A C5 CD",
+    ModbusRtu.AppendCrc("01 03 00 00 00 0A"));
+Check("Modbus-空帧不追加CRC",
+    ModbusRtu.AppendCrc("") == "",
+    $"\"{ModbusRtu.AppendCrc("")}\"");
+Check("Modbus-校验合法帧",
+    ModbusRtu.IsValidCrc(Crc16.HexToBytes("01 03 00 00 00 0A C5 CD")),
+    "写入请求帧");
+Check("Modbus-校验非法帧",
+    !ModbusRtu.IsValidCrc(Crc16.HexToBytes("01 03 00 00 00 0A C5 CE")),
+    "CRC 篡改一字节");
+Check("Modbus-读保持寄存器应答帧长",
+    ModbusRtu.TryGetFrameLength(new byte[] { 0x01, 0x03 }, 0, 2, out _) == false,
+    "首部不足暂不判定");
+Check("Modbus-读保持寄存器应答帧长=5+字节数",
+    ModbusRtu.TryGetFrameLength(new byte[] { 0x01, 0x03, 0x02, 0x00, 0x7A, 0x39, 0xA7 }, 0, 7, out int len1)
+        && len1 == 7,
+    $"len={len1}");
+Check("Modbus-写单寄存器应答帧长=8",
+    ModbusRtu.TryGetFrameLength(new byte[] { 0x01, 0x06, 0x00, 0x01, 0x00, 0x03, 0x0A, 0x0B }, 0, 8, out int len2)
+        && len2 == 8,
+    $"len={len2}");
+Check("Modbus-异常应答帧长=5",
+    ModbusRtu.TryGetFrameLength(new byte[] { 0x01, 0x83, 0x02, 0xC0, 0xF1 }, 0, 5, out int len3)
+        && len3 == 5,
+    $"len={len3}");
+Check("Modbus-未知功能码返回false",
+    !ModbusRtu.TryGetFrameLength(new byte[] { 0x01, 0x55 }, 0, 2, out _),
+    "功能码 0x55 未知");
+
+// Modbus RTU 模式：应答帧内含 0A/0D 字节也不按行拆断
+using (var modbusFramer = new StreamFramer(30) { ModbusRtuMode = true })
+{
+    var modbusFrames = new List<byte[]>();
+    modbusFramer.UnitCompleted += (_, b, _) => modbusFrames.Add(b);
+
+    // 01 03 04 0A 0D 00 01 CRC（含 0A、0D 数据字节）
+    string frameHex = ModbusRtu.AppendCrc("01 03 04 0A 0D 00 01");
+    modbusFramer.Append(DateTime.Now, Crc16.HexToBytes(frameHex));
+    Check("Modbus-Framer 整帧切出不被 0A/0D 拆断",
+        modbusFrames.Count == 1 && modbusFrames[0].Length == 9,
+        $"count={modbusFrames.Count} len={modbusFrames.FirstOrDefault()?.Length}");
+
+    // 分两次到达仍拼成整帧
+    modbusFrames.Clear();
+    var bytes = Crc16.HexToBytes(frameHex);
+    modbusFramer.Append(DateTime.Now, bytes.Take(4).ToArray());
+    modbusFramer.Append(DateTime.Now, bytes.Skip(4).ToArray());
+    Check("Modbus-Framer 分片到达拼整帧",
+        modbusFrames.Count == 1 && modbusFrames[0].SequenceEqual(bytes),
+        $"count={modbusFrames.Count}");
+}
+
+// ============================================================
+// 9. MQTT 图表解析 —— 直接解析 / 十六进制偏移解析 / 主题匹配
+// ============================================================
+var jsonChartRule = new MqttChartRule
+{
+    Chart = "设备遥测",
+    Topic = "uplink",
+    Payload = "json",
+    Fields = new List<MqttChartFieldRule>
+    {
+        new() { Key = "voltage", Label = "电压", Parse = new MqttFieldParseRule { Mode = "direct", Format = "json", Path = "data.voltage" } },
+        new() { Key = "current", Label = "电流", Parse = new MqttFieldParseRule { Mode = "direct", Format = "json", Path = "data.current" } },
+        new() { Key = "item", Label = "子项", Parse = new MqttFieldParseRule { Mode = "direct", Format = "json", Path = "items[0].v" } },
+        new() { Key = "missing", Label = "缺失", Parse = new MqttFieldParseRule { Mode = "direct", Format = "json", Path = "data.missing" } }
+    }
+};
+const string jsonPayload = "{\"data\":{\"voltage\":12.3,\"current\":0.5},\"items\":[{\"v\":7}]}";
+var parsedJson = MqttPayloadParser.ParseValues(
+    new[] { jsonChartRule }, "uplink", "/scb/dev1/uplink", jsonPayload);
+Check("Mqtt-直接解析 JSON 路径取值",
+    parsedJson.Count == 3 &&
+    parsedJson.Any(v => v.Key == "voltage" && Math.Abs(v.Value - 12.3) < 1e-9) &&
+    parsedJson.Any(v => v.Key == "current" && Math.Abs(v.Value - 0.5) < 1e-9) &&
+    parsedJson.Any(v => v.Key == "item" && Math.Abs(v.Value - 7) < 1e-9),
+    $"count={parsedJson.Count}");
+Check("Mqtt-直接解析 JSON 缺失路径跳过",
+    parsedJson.All(v => v.Key != "missing"),
+    "missing 不产生数据点");
+Check("Mqtt-主题名不匹配不解析",
+    MqttPayloadParser.ParseValues(new[] { jsonChartRule }, "event", "/scb/dev1/event", jsonPayload).Count == 0,
+    "event 消息被 topic 规则过滤");
+
+var textRule = new MqttChartRule
+{
+    Chart = "文本",
+    Topic = "*",
+    Payload = "text",
+    Fields = new List<MqttChartFieldRule>
+    {
+        new() { Key = "temp", Label = "温度", Parse = new MqttFieldParseRule { Mode = "direct", Format = "text", Pattern = @"temp=(-?\d+(?:\.\d+)?)" } }
+    }
+};
+var parsedText = MqttPayloadParser.ParseValues(
+    new[] { textRule }, string.Empty, "/x/y", "temp=25.5 C");
+Check("Mqtt-直接解析文本正则",
+    parsedText.Count == 1 && Math.Abs(parsedText[0].Value - 25.5) < 1e-9,
+    $"count={parsedText.Count}");
+
+var hexRule = new MqttChartRule
+{
+    Chart = "寄存器",
+    Topic = "uplink",
+    Payload = "hex",
+    Fields = new List<MqttChartFieldRule>
+    {
+        new() { Key = "voltage", Label = "电压", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 3, Length = 2, DataType = "u16", Scale = 0.1 } },
+        new() { Key = "current", Label = "电流", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 5, Length = 2, DataType = "u16", Scale = 0.01 } },
+        new() { Key = "mask", Label = "掩码", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 2, Length = 1, DataType = "u8", BitMask = "0x0F" } },
+        new() { Key = "little", Label = "小端", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 5, Length = 2, DataType = "u16", Endian = "little" } }
+    }
+};
+var parsedHexSpaces = MqttPayloadParser.ParseValues(
+    new[] { hexRule }, "uplink", "/scb/dev1/uplink", "01 03 04 00 7A 00 C8");
+var parsedHexCompact = MqttPayloadParser.ParseValues(
+    new[] { hexRule }, "uplink", "/scb/dev1/uplink", "010304007A00C8");
+Check("Mqtt-十六进制偏移解析(空格分隔)",
+    parsedHexSpaces.Count == 4 &&
+    parsedHexSpaces.Any(v => v.Key == "voltage" && Math.Abs(v.Value - 12.2) < 1e-9) &&
+    parsedHexSpaces.Any(v => v.Key == "current" && Math.Abs(v.Value - 2.0) < 1e-9) &&
+    parsedHexSpaces.Any(v => v.Key == "mask" && Math.Abs(v.Value - 4) < 1e-9) &&
+    parsedHexSpaces.Any(v => v.Key == "little" && Math.Abs(v.Value - 0xC800) < 1e-9),
+    $"count={parsedHexSpaces.Count}");
+Check("Mqtt-十六进制偏移解析(连续HEX)",
+    parsedHexCompact.Count == 4 &&
+    parsedHexCompact.Any(v => v.Key == "voltage" && Math.Abs(v.Value - 12.2) < 1e-9),
+    $"count={parsedHexCompact.Count}");
+
+var autoHexRule = new MqttChartRule
+{
+    Chart = "自动HEX",
+    Topic = "uplink",
+    Payload = "auto",
+    Fields = new List<MqttChartFieldRule>
+    {
+        new() { Key = "v", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 1, Length = 1, DataType = "u8" } }
+    }
+};
+var autoParsed = MqttPayloadParser.ParseValues(new[] { autoHexRule }, "uplink", "/a/b/uplink", "AA 05 BB");
+Check("Mqtt-载荷格式自动识别 HEX",
+    autoParsed.Count == 1 && Math.Abs(autoParsed[0].Value - 5) < 1e-9,
+    $"count={autoParsed.Count}");
+Check("Mqtt-非法 HEX 不解析",
+    MqttPayloadParser.ParseValues(new[] { hexRule }, "uplink", "/a/b/uplink", "01 03 ZZ").Count == 0,
+    "非法字节返回空");
+var negativeParsed = MqttPayloadParser.ParseValues(new[]
+{
+    new MqttChartRule
+    {
+        Chart = "负数", Topic = "*", Payload = "hex",
+        Fields = new List<MqttChartFieldRule>
+        {
+            new() { Key = "n", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 0, Length = 2, DataType = "i16", Endian = "little" } }
+        }
+    }
+}, "uplink", "/a/b/uplink", "FE FF");
+Check("Mqtt-负值 int16 小端",
+    negativeParsed.Count == 1 && Math.Abs(negativeParsed[0].Value + 2) < 1e-9,
+    $"value={negativeParsed.FirstOrDefault().Value}");
+
+Check("Mqtt-完整主题通配匹配",
+    MqttPayloadParser.MatchesTopic(
+        new MqttChartRule { Topic = "/scb/+/uplink" }, string.Empty, "/scb/dev1/uplink") &&
+    !MqttPayloadParser.MatchesTopic(
+        new MqttChartRule { Topic = "/scb/+/uplink" }, string.Empty, "/scb/dev1/event"),
+    "通配过滤器匹配完整主题");
+
+string chartText = MqttPayloadParser.BuildChartText(
+    new[] { jsonChartRule }, "uplink", "/scb/dev1/uplink", jsonPayload);
+Check("Mqtt-规范图表文本按规则顺序",
+    chartText == "voltage: 12.3, current: 0.5, item: 7",
+    chartText);
+
+string generatedRuleText = MqttPayloadParser.BuildRuleText(new[] { jsonChartRule });
+Check("Mqtt-规则文件生成图表视图规则文本",
+    generatedRuleText.Contains("-----chart1 n=\"设备遥测\"") &&
+    generatedRuleText.Contains("voltage: {电压:%.2f}") &&
+    generatedRuleText.Contains("current: {电流:%.2f}"),
+    generatedRuleText.Replace("\n", " | "));
+
+var chartRuleFile = new MqttRuleFile { Charts = new List<MqttChartRule> { jsonChartRule, hexRule } };
+string chartRuleJson = System.Text.Json.JsonSerializer.Serialize(
+    chartRuleFile, MultiSerialTool.Services.Storage.JsonFile.Options);
+var reloadedChartRuleFile = System.Text.Json.JsonSerializer.Deserialize<MqttRuleFile>(
+    chartRuleJson, MultiSerialTool.Services.Storage.JsonFile.Options)!;
+Check("Mqtt-规则文件 charts 往返序列化",
+    reloadedChartRuleFile.Charts.Count == 2 &&
+    reloadedChartRuleFile.Charts[0].Fields.Count == 4 &&
+    reloadedChartRuleFile.Charts[0].Fields[0].Parse.Path == "data.voltage" &&
+    reloadedChartRuleFile.Charts[1].Fields[0].Parse.Mode == "hexOffset" &&
+    reloadedChartRuleFile.Charts[1].Fields[0].Parse.Scale == 0.1,
+    $"charts={reloadedChartRuleFile.Charts.Count}");
+
+// 示例报文 18 04 32 4E：命令 18、长度 04、点灯值 32、累加校验 4E（18+04+32=4E）
+var ledChartRule = new MqttChartRule
+{
+    Chart = "点灯",
+    Topic = "uplink",
+    Payload = "auto",
+    Filter = new List<MqttPayloadCondition>
+    {
+        new() { Type = "bytes", Offset = 0, Length = 1, Value = "18" },
+        new() { Type = "bytes", Offset = 1, Length = 1, Value = "04" },
+        new() { Type = "sum8", Offset = 0, Length = 3, CompareOffset = 3, CompareLength = 1 }
+    },
+    Fields = new List<MqttChartFieldRule>
+    {
+        new() { Key = "light", Label = "点灯值", Parse = new MqttFieldParseRule { Mode = "hexOffset", Offset = 2, Length = 1, DataType = "u8" } }
+    }
+};
+var ledParsedValues = MqttPayloadParser.ParseValues(
+    new[] { ledChartRule }, "uplink", "/scb/dev1/uplink", "1804324E");
+Check("Mqtt-示例1804324E 点灯值解析=50",
+    ledParsedValues.Count == 1 && Math.Abs(ledParsedValues[0].Value - 50) < 1e-9,
+    $"count={ledParsedValues.Count} value={ledParsedValues.FirstOrDefault().Value}");
+Check("Mqtt-示例1804324E 图表文本",
+    MqttPayloadParser.BuildChartText(new[] { ledChartRule }, "uplink", "/scb/dev1/uplink", "1804324E")
+        == "light: 50",
+    MqttPayloadParser.BuildChartText(new[] { ledChartRule }, "uplink", "/scb/dev1/uplink", "1804324E"));
+
+var ledRawBytes = new byte[] { 0x18, 0x04, 0x32, 0x4E };
+var ledRawValues = MqttPayloadParser.ParseValues(
+    new[] { ledChartRule }, "uplink", "/scb/dev1/uplink", "\u0018\u00042N", ledRawBytes);
+Check("Mqtt-示例1804324E 原始二进制字节解析",
+    ledRawValues.Count == 1 && Math.Abs(ledRawValues[0].Value - 50) < 1e-9,
+    $"count={ledRawValues.Count}");
+Check("Mqtt-示例校验错误不解析",
+    MqttPayloadParser.ParseValues(new[] { ledChartRule }, "uplink", "/scb/dev1/uplink", "1804324F").Count == 0,
+    "校验 4F 不等于累加和 4E");
+Check("Mqtt-示例命令字不匹配不解析",
+    MqttPayloadParser.ParseValues(new[] { ledChartRule }, "uplink", "/scb/dev1/uplink", "1904324E").Count == 0,
+    "命令 19 不匹配 18");
+Check("Mqtt-过滤条件通配匹配",
+    MqttPayloadParser.MatchesFilter(new MqttChartRule
+    {
+        Filter = new List<MqttPayloadCondition>
+        {
+            new() { Type = "bytes", Offset = 0, Length = 4, Value = "18 ?? 32 ??" }
+        }
+    }, ledRawBytes),
+    "18 ?? 32 ?? 命中 18 04 32 4E");
+
+var filteredRuleFile = new MqttRuleFile { Charts = new List<MqttChartRule> { ledChartRule } };
+string filteredJson = System.Text.Json.JsonSerializer.Serialize(
+    filteredRuleFile, MultiSerialTool.Services.Storage.JsonFile.Options);
+var filteredReloaded = System.Text.Json.JsonSerializer.Deserialize<MqttRuleFile>(
+    filteredJson, MultiSerialTool.Services.Storage.JsonFile.Options)!;
+Check("Mqtt-规则文件过滤条件往返序列化",
+    filteredReloaded.Charts[0].Filter.Count == 3 &&
+    filteredReloaded.Charts[0].Filter[2].Type == "sum8" &&
+    filteredReloaded.Charts[0].Filter[2].CompareOffset == 3 &&
+    filteredReloaded.Charts[0].FilterSummary.Contains("sum8(0,3)@3"),
+    filteredReloaded.Charts[0].FilterSummary);
+
+// ============================================================
+// 10. MQTT 快捷命令 —— 主题解析 / 运行态 / 应答匹配
+// ============================================================
+var cmdServer = new MqttServerInfo { DefaultModel = "scb" };
+foreach (var rule in MqttDefaultTopics.CreateRules())
+    cmdServer.TopicRules.Add(rule);
+var cmdDevice = new MqttDeviceInfo { DeviceId = "dev1", Model = "scb" };
+
+Check("Mqtt-快捷命令目标主题按规则名解析",
+    MqttViewModel.TryResolveTopic(cmdServer, cmdDevice, "downlink", out string downlinkTopic) &&
+    downlinkTopic == "/scb/dev1/downlink",
+    downlinkTopic);
+Check("Mqtt-快捷命令目标主题支持完整主题",
+    MqttViewModel.TryResolveTopic(cmdServer, cmdDevice, "/custom/topic", out string fullTopic) &&
+    fullTopic == "/custom/topic",
+    fullTopic);
+Check("Mqtt-快捷命令未知主题规则名解析失败",
+    !MqttViewModel.TryResolveTopic(cmdServer, cmdDevice, "unknown", out _), "unknown");
+Check("Mqtt-快捷命令空主题解析失败",
+    !MqttViewModel.TryResolveTopic(cmdServer, cmdDevice, "  ", out _), "空白");
+Check("Mqtt-快捷命令应答主题通配匹配",
+    MqttTopicFilter.Matches("/scb/dev1/+", "/scb/dev1/uplink") &&
+    !MqttTopicFilter.Matches("/scb/dev1/uplink", "/scb/dev2/uplink"),
+    "通配/精确应答主题");
+
+var runtimeRule = new MqttCommandRule
+{
+    Name = "读取 58H", TargetTopic = "downlink", Payload = "7B0468005A",
+    QoS = 1, ExpectTopic = "uplink", TimeoutMs = 2000, RepeatMs = 1000, Enabled = true
+};
+runtimeRule.IsSelected = true;
+runtimeRule.IsRepeating = true;
+runtimeRule.SetPass("收到应答：OK");
+Check("Mqtt-快捷命令状态与提示",
+    runtimeRule.Status == ExpectStatus.Pass &&
+    runtimeRule.StatusText == "PASS" &&
+    runtimeRule.TooltipText.Contains("收到应答：OK") &&
+    runtimeRule.TooltipText.Contains("轮询中") &&
+    runtimeRule.TooltipText.Contains("7B0468005A"),
+    runtimeRule.TooltipText.Replace("\n", " | "));
+
+string runtimeJson = System.Text.Json.JsonSerializer.Serialize(
+    new MqttRuleFile { Commands = new List<MqttCommandRule> { runtimeRule } },
+    MultiSerialTool.Services.Storage.JsonFile.Options);
+Check("Mqtt-快捷命令运行态不写入规则文件",
+    !runtimeJson.Contains("Status") && !runtimeJson.Contains("ResultMessage") &&
+    !runtimeJson.Contains("IsRepeating") && !runtimeJson.Contains("IsSelected") &&
+    runtimeJson.Contains("\"RepeatMs\": 1000"),
+    "运行态字段被忽略");
+
+var reloadedCommand = System.Text.Json.JsonSerializer.Deserialize<MqttRuleFile>(
+    runtimeJson, MultiSerialTool.Services.Storage.JsonFile.Options)!.Commands[0];
+Check("Mqtt-快捷命令规则字段往返序列化",
+    reloadedCommand.ExpectTopic == "uplink" &&
+    reloadedCommand.TimeoutMs == 2000 &&
+    reloadedCommand.RepeatMs == 1000 &&
+    reloadedCommand.Enabled &&
+    reloadedCommand.Status == ExpectStatus.Idle &&
+    !reloadedCommand.IsRepeating &&
+    reloadedCommand.ResultMessage.Length == 0,
+    $"repeat={reloadedCommand.RepeatMs} status={reloadedCommand.Status}");
+
+var disabledRule = new MqttCommandRule { Name = "禁用", Enabled = false };
+Check("Mqtt-快捷命令禁用提示",
+    disabledRule.TooltipText.Contains("已禁用") && disabledRule.Status == ExpectStatus.Idle,
+    disabledRule.TooltipText.Replace("\n", " | "));
+
+var cmdHexTextRule = new MqttCommandRule { Format = "hex", Payload = "7B0468005A" };
+Check("Mqtt-快捷命令 HEX 文本按字符发送",
+    MqttViewModel.TryEncodePayload(cmdHexTextRule, out byte[] hexTextBytes, out _) &&
+    hexTextBytes.Length == 10 &&
+    Encoding.ASCII.GetString(hexTextBytes) == "7B0468005A",
+    $"len={hexTextBytes.Length}");
+
+var cmdHexBytesRule = new MqttCommandRule { Format = "hexbytes", Payload = "7B0468005A" };
+Check("Mqtt-快捷命令原始字节解析",
+    MqttViewModel.TryEncodePayload(cmdHexBytesRule, out byte[] rawPayloadBytes, out _) &&
+    rawPayloadBytes.SequenceEqual(new byte[] { 0x7B, 0x04, 0x68, 0x00, 0x5A }),
+    Convert.ToHexString(rawPayloadBytes));
+
+var cmdBadHexRule = new MqttCommandRule { Format = "hex", Payload = "7B04ZZ" };
+Check("Mqtt-快捷命令 HEX 文本格式校验",
+    !MqttViewModel.TryEncodePayload(cmdBadHexRule, out _, out string badHexError) &&
+    badHexError.Length > 0,
+    badHexError);
+
+var cmdPlainTextRule = new MqttCommandRule { Format = "text", Payload = "hello" };
+Check("Mqtt-快捷命令普通文本按 UTF-8 发送",
+    MqttViewModel.TryEncodePayload(cmdPlainTextRule, out byte[] plainTextBytes, out _) &&
+    Encoding.UTF8.GetString(plainTextBytes) == "hello",
+    Encoding.UTF8.GetString(plainTextBytes));
+
+// ============================================================
+// 11. MQTT 图表粘贴模板 —— 大小端 / 自动偏移 / sum8 校验
+// ============================================================
+Check("Mqtt模板-识别 HEX 模板",
+    MqttPasteTemplateParser.LooksLikeTemplate("D60B{LED 能耗：%8h}{电池能耗：%8h}{校验:sum8}"),
+    "含 hex 类型占位符");
+Check("Mqtt模板-不误判文本规则",
+    !MqttPasteTemplateParser.LooksLikeTemplate("voltage: {电压:%.2f}/current: {电流:%.2f}"),
+    "%.2f 仍走文本规则");
+
+const string ledTemplate = "-----chart1 n=\"能耗\" topic=uplink endian=le\nD60B{LED 能耗：%8h}{电池能耗：%8h}{校验:sum8}";
+bool templateOk = MqttPasteTemplateParser.TryParse(ledTemplate, out var templateRules, out string templateError);
+Check("Mqtt模板-解析成功", templateOk && templateRules.Count == 1 && templateError.Length == 0, templateError);
+var tmplRule = templateRules.FirstOrDefault();
+Check("Mqtt模板-字段偏移/类型/小端",
+    tmplRule?.Fields.Count == 2 &&
+    tmplRule.Fields[0].Key == "v1" &&
+    tmplRule.Fields[0].Label == "LED 能耗" &&
+    tmplRule.Fields[0].Parse.Offset == 2 &&
+    tmplRule.Fields[0].Parse.Length == 4 &&
+    tmplRule.Fields[0].Parse.DataType == "u32" &&
+    tmplRule.Fields[0].Parse.Endian == "little" &&
+    tmplRule.Fields[1].Parse.Offset == 6 &&
+    tmplRule.Chart == "能耗" &&
+    tmplRule.Topic == "uplink",
+    $"fields={tmplRule?.Fields.Count} offset1={tmplRule?.Fields[0].Parse.Offset} endian={tmplRule?.Fields[0].Parse.Endian}");
+Check("Mqtt模板-自动生成字面过滤与 sum8",
+    tmplRule?.Filter.Count == 2 &&
+    tmplRule.Filter[0].Type == "bytes" &&
+    tmplRule.Filter[0].Offset == 0 &&
+    tmplRule.Filter[0].Value == "D6 0B" &&
+    tmplRule.Filter[1].Type == "sum8" &&
+    tmplRule.Filter[1].Offset == 0 &&
+    tmplRule.Filter[1].Length == 10 &&
+    tmplRule.Filter[1].CompareOffset == 10,
+    string.Join("; ", tmplRule?.Filter.Select(c => c.Summary) ?? Array.Empty<string>()));
+
+var templateValues = MqttPayloadParser.ParseValues(
+    templateRules, "uplink", "/scb/dev1/uplink", "D60B9201000062090000DF");
+Check("Mqtt模板-示例报文 LED能耗=402 电池能耗=2402",
+    templateValues.Count == 2 &&
+    templateValues.Any(v => v.Key == "v1" && Math.Abs(v.Value - 402) < 1e-9) &&
+    templateValues.Any(v => v.Key == "v2" && Math.Abs(v.Value - 2402) < 1e-9),
+    string.Join(", ", templateValues.Select(v => $"{v.Key}={v.Value}")));
+Check("Mqtt模板-校验错误不解析",
+    MqttPayloadParser.ParseValues(
+        templateRules, "uplink", "/scb/dev1/uplink", "D60B9201000062090000DE").Count == 0,
+    "末字节 0xDE 不是累加和");
+string templateText = MqttPayloadParser.BuildChartText(
+    templateRules, "uplink", "/scb/dev1/uplink", "D60B9201000062090000DF");
+Check("Mqtt模板-规范图表文本", templateText == "v1: 402, v2: 2402", templateText);
+string templateRuleText = MqttPayloadParser.BuildRuleText(templateRules);
+Check("Mqtt模板-生成图表视图规则文本",
+    templateRuleText.Contains("-----chart1 n=\"能耗\"") &&
+    templateRuleText.Contains("v1: {LED 能耗:%.2f}") &&
+    templateRuleText.Contains("v2: {电池能耗:%.2f}"),
+    templateRuleText.Replace("\n", " | "));
+
+const string beTemplate = "-----chart1 n=\"大端\"\nD60B{v:u32be}DF";
+bool beOk = MqttPasteTemplateParser.TryParse(beTemplate, out var beRules, out _);
+var beValues = beOk
+    ? MqttPayloadParser.ParseValues(beRules, string.Empty, "/x/uplink", "D60B00000192DF")
+    : new List<(string Chart, string Key, double Value)>();
+Check("Mqtt模板-u32be 字段后缀与末尾字面字节过滤",
+    beValues.Count == 1 && Math.Abs(beValues[0].Value - 402) < 1e-9,
+    $"count={beValues.Count} value={beValues.FirstOrDefault().Value}");
+Check("Mqtt模板-末尾字面字节不匹配不解析",
+    beOk && MqttPayloadParser.ParseValues(
+        beRules, string.Empty, "/x/uplink", "D60B0000019200").Count == 0,
+    "末字节 00 不匹配 DF");
+
+var plainTemplates = "D60B{LED 能耗:u32le}{电池能耗:u32le}DF\nAA{v:u8}\n";
+bool plainOk = MqttPasteTemplateParser.TryParse(plainTemplates, out var plainRules, out _);
+Check("Mqtt模板-无分段头按行生成多个图表",
+    plainOk && plainRules.Count == 2 &&
+    plainRules[0].Chart == "LED 能耗" &&
+    plainRules[0].Fields[0].Parse.Endian == "little" &&
+    plainRules[1].Chart == "v" &&
+    plainRules[1].Fields[0].Parse.Offset == 1,
+    $"count={plainRules.Count} names={string.Join(",", plainRules.Select(r => r.Chart))}");
+
+// 406 原始值 × 0.1 = 40.2 Wh：模板里用 :系数:单位 指定缩放与单位
+const string whTemplate = "-----chart1 n=\"能耗\" endian=le\nD60B{LED 能耗：%8h:0.1:Wh}{电池能耗：%8h:0.1:Wh}{校验:sum8}";
+bool whOk = MqttPasteTemplateParser.TryParse(whTemplate, out var whRules, out string whError);
+var whValues = whOk
+    ? MqttPayloadParser.ParseValues(
+        whRules, "uplink", "/scb/dev1/uplink", "D60B9201000062090000DF")
+    : new List<(string Chart, string Key, double Value)>();
+Check("Mqtt模板-系数与单位 40.2Wh",
+    whOk && whValues.Count == 2 &&
+    whValues.Any(v => v.Key == "v1" && Math.Abs(v.Value - 40.2) < 1e-9) &&
+    whValues.Any(v => v.Key == "v2" && Math.Abs(v.Value - 240.2) < 1e-9) &&
+    whRules[0].Fields[0].Parse.Unit == "Wh",
+    whOk ? string.Join(", ", whValues.Select(v => $"{v.Key}={v.Value}")) : whError);
+string whRuleText = whOk ? MqttPayloadParser.BuildRuleText(whRules) : string.Empty;
+Check("Mqtt模板-图例带单位",
+    whRuleText.Contains("v1: {LED 能耗 (Wh):%.2f}") &&
+    whRuleText.Contains("v2: {电池能耗 (Wh):%.2f}"),
+    whRuleText.Replace("\n", " | "));
+
+// ============================================================
+// 内存上限 —— 有界集合 / 归组上限 / 发送历史上限
+// ============================================================
+var bounded = new BoundedObservableCollection<int>(10);
+int resetCount = 0;
+bounded.CollectionChanged += (_, e) =>
+{
+    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+        resetCount++;
+};
+for (int i = 0; i < 100; i++) bounded.Add(i);
+Check("有界集合-封顶并保留最新", bounded.Count <= 10 && bounded[^1] == 99 && bounded[0] > 0,
+    $"count={bounded.Count} first={bounded[0]} last={bounded[^1]}");
+Check("有界集合-批量裁剪触发 Reset", resetCount > 0, $"resets={resetCount}");
+
+var streamGroups = new List<ReportGroup>();
+using (var streamGrouper = new ReportGrouper(300))
+{
+    streamGrouper.GroupCompleted += streamGroups.Add;
+    for (int i = 0; i < 1200; i++)
+    {
+        streamGrouper.Accept(new SerialRawChunk
+        {
+            Time = new DateTime(2026, 12, 24, 10, 0, 0).AddMilliseconds(i),
+            Kind = RxUnitKind.TextLine,
+            Bytes = Encoding.ASCII.GetBytes("line")
+        });
+    }
+    streamGrouper.CompletePending();
+}
+Check("归组器-连续文本流按上限分组",
+    streamGroups.Count == 3 && streamGroups.All(g => g.Units.Count <= 500)
+        && streamGroups.Sum(g => g.Units.Count) == 1200,
+    $"groups={streamGroups.Count} sizes={string.Join(",", streamGroups.Select(g => g.Units.Count))}");
+
+var aggGroup = new ReportGroup { Time = DateTime.Now };
+aggGroup.Add(Chunk(0x61));
+aggGroup.Add(Chunk(0x62));
+aggGroup.Add(Chunk(0x63));
+Check("归组-增量聚合文本与 HEX",
+    aggGroup.CombinedText == "a\nb\nc" && aggGroup.CombinedHex == "61 62 63"
+        && aggGroup.TotalBytes == 3,
+    $"{aggGroup.CombinedText.Replace("\n", "|")} / {aggGroup.CombinedHex}");
+
+var historyComposer = new SerialComposer();
+for (int i = 0; i < 80; i++)
+{
+    historyComposer.Draft = "h" + i;
+    historyComposer.Commit();
+}
+int upSteps = 0;
+while (historyComposer.HistoryUp()) upSteps++;
+Check("Composer-发送历史封顶 50", upSteps == 50, $"steps={upSteps}");
 
 Console.WriteLine($"=== 结果：{pass} 通过 / {fail} 失败 ===");
 return fail == 0 ? 0 : 1;

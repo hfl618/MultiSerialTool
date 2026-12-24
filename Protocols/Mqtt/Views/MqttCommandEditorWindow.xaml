@@ -1,0 +1,96 @@
+<Window x:Class="MultiSerialTool.Protocols.Mqtt.MqttCommandEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
+        Title="{loc:Translate 命令设置}"
+        Height="560" Width="480"
+        MinHeight="480" MinWidth="420"
+        WindowStartupLocation="CenterOwner"
+        Background="#F5F5F5">
+    <DockPanel Margin="14">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="{loc:Translate 取消}" Width="80" Margin="0,0,8,0" IsCancel="True"/>
+            <Button Content="{loc:Translate 确定}" Width="80" IsDefault="True" Click="Ok_Click"/>
+        </StackPanel>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="92"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="{loc:Translate 名称}"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <TextBox Grid.Row="0" Grid.Column="1" x:Name="NameInput" Height="26"
+                         VerticalContentAlignment="Center" Margin="0,4"/>
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Translate 目标主题}"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <ComboBox Grid.Row="1" Grid.Column="1" x:Name="TopicInput" Height="26"
+                          IsEditable="True" VerticalContentAlignment="Center" Margin="0,4"
+                          ToolTip="{loc:Translate 选择默认主题规则名，或直接输入完整 MQTT 主题}"/>
+
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Translate 格式}"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <ComboBox Grid.Row="2" Grid.Column="1" x:Name="FormatInput" Height="26"
+                          VerticalContentAlignment="Center" Margin="0,4"
+                          ToolTip="{loc:Translate HEX 文本按字符原样发送（如 7B0468005A）；原始字节会把 HEX 解析为二进制发送}">
+                    <ComboBoxItem Content="{loc:Translate HEX 文本}" Tag="hex"/>
+                    <ComboBoxItem Content="{loc:Translate 原始字节}" Tag="hexbytes"/>
+                    <ComboBoxItem Content="JSON" Tag="json"/>
+                    <ComboBoxItem Content="{loc:Translate 文本}" Tag="text"/>
+                </ComboBox>
+
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="{loc:Translate 载荷}"
+                           VerticalAlignment="Top" Margin="0,10,0,0"/>
+                <TextBox Grid.Row="3" Grid.Column="1" x:Name="PayloadInput" Height="84"
+                         AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto" Margin="0,4"/>
+
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="QoS"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <ComboBox Grid.Row="4" Grid.Column="1" x:Name="QosInput" Height="26"
+                          Width="80" HorizontalAlignment="Left" VerticalContentAlignment="Center" Margin="0,4"/>
+
+                <CheckBox Grid.Row="5" Grid.Column="1" x:Name="RetainInput"
+                          Content="Retain" VerticalAlignment="Center" Margin="0,6"/>
+
+                <TextBlock Grid.Row="6" Grid.Column="0" Text="{loc:Translate 应答主题}"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <ComboBox Grid.Row="6" Grid.Column="1" x:Name="ExpectInput" Height="26"
+                          IsEditable="True" VerticalContentAlignment="Center" Margin="0,4"
+                          ToolTip="{loc:Translate 收到该主题的消息即判定通过；留空不做应答判定}"/>
+
+                <TextBlock Grid.Row="7" Grid.Column="0" Text="{loc:Translate 超时(ms)}"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <TextBox Grid.Row="7" Grid.Column="1" x:Name="TimeoutInput" Height="26"
+                         Width="100" HorizontalAlignment="Left" VerticalContentAlignment="Center" Margin="0,4"
+                         ToolTip="{loc:Translate 等待应答的最长时间，超时未收到应答则标记超时}"/>
+
+                <TextBlock Grid.Row="8" Grid.Column="0" Text="{loc:Translate 轮询(ms)}"
+                           VerticalAlignment="Center" Margin="0,6"/>
+                <TextBox Grid.Row="8" Grid.Column="1" x:Name="RepeatInput" Height="26"
+                         Width="100" HorizontalAlignment="Left" VerticalContentAlignment="Center" Margin="0,4"
+                         ToolTip="{loc:Translate 大于 0 时点击命令开始或停止按此间隔轮询；0 表示单次发送}"/>
+
+                <CheckBox Grid.Row="9" Grid.Column="1" x:Name="EnabledInput"
+                          Content="{loc:Translate 启用}" VerticalAlignment="Center" Margin="0,6"
+                          ToolTip="{loc:Translate 取消勾选后点击命令不会下发}"/>
+            </Grid>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

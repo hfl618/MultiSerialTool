@@ -35,6 +35,9 @@ public static class AppPaths
     /// <summary>实时导出历史文件</summary>
     public static string ExportHistoryFile => Path.Combine(RootDirectory, "export-history.json");
 
+    /// <summary>MQTT 服务器配置（地址、认证信息、主题规则与订阅过滤器）</summary>
+    public static string MqttServersFile => Path.Combine(RootDirectory, "mqtt-servers.json");
+
     /// <summary>出厂规则目录（随程序发布，只读使用）</summary>
     public static string BuiltinRulesDirectory =>
         Path.Combine(AppContext.BaseDirectory, "DeviceRules");

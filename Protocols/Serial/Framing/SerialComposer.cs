@@ -14,6 +14,9 @@ public sealed class SerialComposer : ViewModelBase
     /// <summary>草稿防抖保存间隔（毫秒）</summary>
     private const int DraftDebounceMs = 800;
 
+    /// <summary>发送历史上限，与持久化缓存保持一致，超出丢弃最旧记录</summary>
+    private const int MaxHistory = 50;
+
     private string? _key;
     private DeviceSessionCache? _cache;
     private DispatcherTimer? _saveTimer;
@@ -59,6 +62,8 @@ public sealed class SerialComposer : ViewModelBase
 
         _restoring = true;
         _history.AddRange(_cache.History);
+        if (_history.Count > MaxHistory)
+            _history.RemoveRange(0, _history.Count - MaxHistory);
         _historyIndex = _history.Count;
         _draft = _cache.Draft;
         RaisePropertyChanged(nameof(Draft));
@@ -96,6 +101,8 @@ public sealed class SerialComposer : ViewModelBase
     {
         string text = _draft;
         _history.Add(text);
+        if (_history.Count > MaxHistory)
+            _history.RemoveRange(0, _history.Count - MaxHistory);
         _historyIndex = _history.Count;
         Draft = string.Empty;
         Persist();

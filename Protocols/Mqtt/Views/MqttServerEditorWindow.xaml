@@ -1,0 +1,80 @@
+<Window x:Class="MultiSerialTool.Protocols.Mqtt.MqttServerEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
+        Title="{loc:Translate 服务器设置}"
+        Height="620" Width="540"
+        MinHeight="500" MinWidth="480"
+        WindowStartupLocation="CenterOwner"
+        Background="#F5F5F5">
+    <DockPanel Margin="14">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="{loc:Translate 取消}" Width="80" Margin="0,0,8,0" IsCancel="True"/>
+            <Button Content="{loc:Translate 确定}" Width="80" IsDefault="True" Click="Ok_Click"/>
+        </StackPanel>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock Text="{loc:Translate 服务器名称}" Margin="0,0,0,2"/>
+                <TextBox x:Name="NameInput" Height="26" VerticalContentAlignment="Center"/>
+
+                <TextBlock Text="{loc:Translate Broker 地址}" Margin="0,8,0,2"/>
+                <TextBox x:Name="HostInput" Height="26" VerticalContentAlignment="Center"/>
+
+                <TextBlock Text="{loc:Translate 端口}" Margin="0,8,0,2"/>
+                <TextBox x:Name="PortInput" Height="26" Width="100" HorizontalAlignment="Left"
+                         VerticalContentAlignment="Center"/>
+
+                <TextBlock Text="{loc:Translate 用户名}" Margin="0,8,0,2"/>
+                <TextBox x:Name="UsernameInput" Height="26" VerticalContentAlignment="Center"/>
+
+                <TextBlock Text="{loc:Translate 密码}" Margin="0,8,0,2"/>
+                <PasswordBox x:Name="PasswordInput" Height="26" VerticalContentAlignment="Center"/>
+
+                <TextBlock Text="{loc:Translate Client ID}" Margin="0,8,0,2"/>
+                <TextBox x:Name="ClientIdInput" Height="26" VerticalContentAlignment="Center"
+                         ToolTip="{loc:Translate 留空则连接时自动生成}"/>
+
+                <TextBlock Text="{loc:Translate 默认型号}" Margin="0,8,0,2"/>
+                <TextBox x:Name="ModelInput" Height="26" VerticalContentAlignment="Center"
+                         ToolTip="{loc:Translate 按实际设备型号填写；不同型号可留空并在设备上单独设置，过滤器会用 + 通配}"/>
+
+                <TextBlock Text="{loc:Translate 主题模板}" Margin="0,8,0,2"/>
+                <TextBox x:Name="TemplateInput" Height="26" VerticalContentAlignment="Center"
+                         ToolTip="{loc:Translate 支持 model、deviceId、topic 占位符（花括号包裹）}"/>
+
+                <TextBlock Text="{loc:Translate 默认主题规则}" FontWeight="SemiBold" Margin="0,12,0,4"/>
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0">
+                        <Button Content="{loc:Translate 添加规则}" Click="AddRule_Click" Margin="0,0,0,6"/>
+                        <Button Content="{loc:Translate 删除规则}" Click="RemoveRule_Click"/>
+                    </StackPanel>
+                    <ListBox x:Name="RulesList" Height="190"
+                             BorderBrush="#CCCCCC" BorderThickness="1"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0"
+                                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                             Margin="0,0,8,0"/>
+                                    <CheckBox Grid.Column="1"
+                                              IsChecked="{Binding IsDeviceUplink, Mode=TwoWay}"
+                                              Content="{loc:Translate 设备上行（未勾选为设备订阅）}"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+
+                <TextBlock Text="{loc:Translate 主题模板支持 model、deviceId、topic 占位符（花括号包裹）；默认按型号生成一条型号/+/# 订阅过滤器}"
+                           TextWrapping="Wrap" Foreground="#78909C" FontSize="11" Margin="0,6,0,0"/>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -1,0 +1,116 @@
+<Window x:Class="MultiSerialTool.Protocols.Mqtt.MqttChartHelpWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
+        Title="{loc:Translate 图表使用说明}"
+        Height="760" Width="860"
+        MinHeight="600" MinWidth="720"
+        WindowStartupLocation="CenterOwner"
+        Background="#F5F5F5">
+    <Window.Resources>
+        <Style x:Key="SectionBorder" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#CCCCCC"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,10"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#1A72BB"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+        <Style x:Key="BodyText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="#222222"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="21"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="CodeBox" TargetType="TextBox">
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="#F4F6F9"/>
+            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,4,0,8"/>
+        </Style>
+    </Window.Resources>
+
+    <DockPanel Margin="14">
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                    HorizontalAlignment="Right" Margin="0,10,0,0">
+            <Button Content="{loc:Translate 关闭}" Width="84" IsCancel="True" IsDefault="True"/>
+        </StackPanel>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+
+                <!-- 快速上手 -->
+                <Border Style="{StaticResource SectionBorder}">
+                    <StackPanel>
+                        <TextBlock Text="{loc:Translate 快速上手}" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="TxtQuick1" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtQuick2" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtQuick3" Style="{StaticResource BodyText}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- HEX 帧模板 -->
+                <Border Style="{StaticResource SectionBorder}">
+                    <StackPanel>
+                        <TextBlock Text="{loc:Translate HEX 帧模板}" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="TxtTemplate1" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtTemplate2" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtTemplate3" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtTemplate4" Style="{StaticResource BodyText}"/>
+
+                        <TextBlock x:Name="TxtTemplateExampleTitle" Style="{StaticResource BodyText}"
+                                   FontWeight="SemiBold" Margin="0,6,0,2"/>
+                        <TextBox x:Name="TemplateExample" Style="{StaticResource CodeBox}"/>
+
+                        <TextBlock x:Name="TxtTemplate5" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtTemplate6" Style="{StaticResource BodyText}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 规则页与解析规则 -->
+                <Border Style="{StaticResource SectionBorder}">
+                    <StackPanel>
+                        <TextBlock Text="{loc:Translate 规则页与解析规则}" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="TxtRule1" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtRule2" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtRule3" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtRule4" Style="{StaticResource BodyText}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 图表与数据操作 -->
+                <Border Style="{StaticResource SectionBorder}">
+                    <StackPanel>
+                        <TextBlock Text="{loc:Translate 图表与数据操作}" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="TxtChart1" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtChart2" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtChart3" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtChart4" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtChart5" Style="{StaticResource BodyText}"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 常见问题 -->
+                <Border Style="{StaticResource SectionBorder}">
+                    <StackPanel>
+                        <TextBlock Text="{loc:Translate 常见问题}" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock x:Name="TxtFaq1" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtFaq2" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtFaq3" Style="{StaticResource BodyText}"/>
+                        <TextBlock x:Name="TxtFaq4" Style="{StaticResource BodyText}"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

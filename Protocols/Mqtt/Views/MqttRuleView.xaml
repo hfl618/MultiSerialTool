@@ -1,0 +1,185 @@
+<UserControl x:Class="MultiSerialTool.Protocols.Mqtt.MqttRuleView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
+             mc:Ignorable="d"
+             d:DesignHeight="600" d:DesignWidth="900"
+             Background="#F5F5F5" Foreground="#222222">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <Style x:Key="GroupBorder" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#CCCCCC"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="GroupTitle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#334155"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+        <Style x:Key="FieldLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#666666"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="8">
+
+            <!-- 当前设备与规则上下文 -->
+            <Border Style="{StaticResource GroupBorder}">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right"
+                               Text="{Binding RuleNameText}"
+                               Foreground="#1A72BB"
+                               VerticalAlignment="Center"/>
+                    <StackPanel>
+                        <TextBlock Text="{Binding DeviceSummary}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{loc:Translate 规则文件按服务器与设备独立保存，主题与串口规则互不混用}"
+                                   Foreground="#888888" FontSize="11" Margin="0,4,0,0"/>
+                        <TextBlock Text="{loc:Translate 快捷命令已放在日志页左侧可折叠快捷面板中}"
+                                   Foreground="#888888" FontSize="11" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 默认主题规则 -->
+            <Border Style="{StaticResource GroupBorder}">
+                <StackPanel>
+                    <TextBlock Text="{loc:Translate 默认主题规则}" Style="{StaticResource GroupTitle}"/>
+                    <DataGrid ItemsSource="{Binding TopicRows}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              CanUserAddRows="False"
+                              CanUserDeleteRows="False"
+                              SelectionMode="Single"
+                              HeadersVisibility="Column"
+                              GridLinesVisibility="All"
+                              MinHeight="140" MaxHeight="260"
+                              HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Auto">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="{loc:Translate 主题名}" Binding="{Binding Name}" Width="140"/>
+                            <DataGridTextColumn Header="{loc:Translate 方向}" Binding="{Binding DirectionText}" Width="100"/>
+                            <DataGridTextColumn Header="{loc:Translate 实际主题}" Binding="{Binding Topic}" Width="*" MinWidth="240"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- 图表解析规则：直接解析 / 十六进制偏移解析，保存到设备规则文件 charts 节 -->
+            <Border Style="{StaticResource GroupBorder}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="{loc:Translate 新增规则}" Padding="8,2" Margin="0,0,6,0"
+                                    Command="{Binding AddChartRuleCommand}"/>
+                            <Button Content="{loc:Translate 编辑规则}" Padding="8,2" Margin="0,0,6,0"
+                                    Command="{Binding EditChartRuleCommand}"/>
+                            <Button Content="{loc:Translate 删除规则}" Padding="8,2" Margin="0,0,6,0"
+                                    Command="{Binding DeleteChartRuleCommand}"/>
+                            <Button Content="{loc:Translate 保存规则}" Padding="8,2"
+                                    Command="{Binding SaveRuleCommand}"/>
+                        </StackPanel>
+                        <TextBlock Text="{loc:Translate 图表解析规则}" Style="{StaticResource GroupTitle}"
+                                   Margin="0" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <DataGrid ItemsSource="{Binding Charts}"
+                              SelectedItem="{Binding SelectedChart, Mode=TwoWay}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              CanUserAddRows="False"
+                              CanUserDeleteRows="False"
+                              SelectionMode="Single"
+                              HeadersVisibility="Column"
+                              GridLinesVisibility="All"
+                              MinHeight="90" MaxHeight="220"
+                              HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Auto"
+                              IsEnabled="{Binding HasDevice}">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="{loc:Translate 图表名称}" Binding="{Binding Chart}" Width="120"/>
+                            <DataGridTextColumn Header="{loc:Translate 主题}" Binding="{Binding Topic}" Width="100"/>
+                            <DataGridTextColumn Header="{loc:Translate 载荷格式}" Binding="{Binding Payload}" Width="80"/>
+                            <DataGridTextColumn Header="{loc:Translate 字段}" Binding="{Binding FieldsSummary}" Width="*" MinWidth="160"/>
+                            <DataGridTextColumn Header="{loc:Translate 过滤条件}" Binding="{Binding FilterSummary}" Width="180"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <TextBlock Text="{Binding CommandStatus}" Foreground="#1A72BB"
+                               FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                    <TextBlock Text="{loc:Translate 图表解析规则保存在设备规则文件里，与快捷命令一起按服务器和设备独立保存；直接解析支持 JSON 路径与文本正则，十六进制偏移解析按 HEX 字节偏移取值。}"
+                               Foreground="#888888" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                </StackPanel>
+            </Border>
+
+            <!-- 文件规则（实时导出） -->
+            <Border Style="{StaticResource GroupBorder}" IsEnabled="{Binding HasDevice}">
+                <StackPanel>
+                    <TextBlock Text="{loc:Translate 文件规则}" Style="{StaticResource GroupTitle}"/>
+
+                    <CheckBox Content="{loc:Translate 启用实时写入}"
+                              IsChecked="{Binding RealtimeEnabled, Mode=TwoWay}"
+                              VerticalAlignment="Center"
+                              Margin="0,0,0,8"/>
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{loc:Translate 导出路径}" Style="{StaticResource FieldLabel}"/>
+                        <TextBox Grid.Column="1" Height="26" VerticalContentAlignment="Center"
+                                 Text="{Binding FileDirectory, UpdateSourceTrigger=PropertyChanged}"/>
+                        <Button Grid.Column="2" Content="{loc:Translate 浏览}" Margin="6,0,0,0"
+                                Padding="10,2" Command="{Binding BrowseFolderCommand}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="110"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{loc:Translate 自定义名字}" Style="{StaticResource FieldLabel}"/>
+                        <TextBox Grid.Column="1" Height="26" VerticalContentAlignment="Center"
+                                 Text="{Binding CustomFileName, UpdateSourceTrigger=PropertyChanged}"/>
+                        <TextBlock Grid.Column="3" Text="{loc:Translate 导出类型}" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox Grid.Column="4" Height="26" VerticalContentAlignment="Center"
+                                  ItemsSource="{Binding FormatOptions}"
+                                  SelectedItem="{Binding FileFormat, Mode=TwoWay}"/>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="{loc:Translate 路径预览}" Style="{StaticResource FieldLabel}"/>
+                        <TextBox Grid.Column="1" Height="26" VerticalContentAlignment="Center"
+                                 IsReadOnly="True"
+                                 Text="{Binding PreviewFilePath, Mode=OneWay}"/>
+                    </Grid>
+
+                    <TextBlock Text="{loc:Translate 文件名占位符：device 设备ID、model 型号、date 日期、time 时间、datetime 日期时间}"
+                               Foreground="#888888" FontSize="11" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{loc:Translate 请先在左侧选择连接设备}"
+                       Foreground="#90A4AE"
+                       HorizontalAlignment="Center"
+                       Margin="0,12,0,0"
+                       Visibility="{Binding HasNoDevice, Converter={StaticResource BoolToVis}}"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

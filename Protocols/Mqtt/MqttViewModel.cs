@@ -1,14 +1,1081 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Text;
+using System.Windows.Data;
+using MultiSerialTool.Commands;
+using MultiSerialTool.Models.Localization;
+using MultiSerialTool.Shared;
 using MultiSerialTool.ViewModels;
+using Application = System.Windows.Application;
+using MessageBox = System.Windows.MessageBox;
+using MessageBoxButton = System.Windows.MessageBoxButton;
+using MessageBoxImage = System.Windows.MessageBoxImage;
+using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace MultiSerialTool.Protocols.Mqtt;
 
 /// <summary>
-/// MQTT 页面的 ViewModel。
+/// MQTT 页面 ViewModel：左侧三列表（服务器 / 主题 / 连接设备）与右侧工作区。
+/// 服务器可新建、编辑、删除并连接真实 Broker；主题列表是当前服务器的可编辑订阅过滤器集合
+/// （支持 + / # 通配），连接后按列表订阅、发布命令并接收消息。
 /// </summary>
 public class MqttViewModel : ProtocolViewModelBase
 {
+    /// <summary>已建立的服务器连接，键为服务器 Id</summary>
+    private readonly Dictionary<string, MqttConnection> _connections = new();
+
+    /// <summary>断联后自动重连任务，键为服务器 Id</summary>
+    private readonly Dictionary<string, CancellationTokenSource> _reconnectCts = new();
+
+    private const int ReconnectDelayMs = 3000;
+    private const int MaxReconnectAttempts = 5;
+
+    private MqttServerInfo? _stateSubscribedServer;
+    /// <summary>服务器列表</summary>
+    public ObservableCollection<MqttServerInfo> Servers { get; } = new();
+
+    /// <summary>当前服务器的主题过滤器列表</summary>
+    public ObservableCollection<MqttTopicInfo> Topics { get; } = new();
+
+    /// <summary>当前服务器的连接设备列表</summary>
+    public ObservableCollection<MqttDeviceInfo> Devices { get; } = new();
+
+    /// <summary>右侧工作区 ViewModel</summary>
+    public MqttWorkspaceViewModel WorkspaceVm { get; }
+
+    /// <summary>快捷命令运行器：轮询定时下发与应答等待判定</summary>
+    public MqttCommandRunner CommandRunner { get; }
+
+    /// <summary>规则文件保存后通知工作区重载：图表解析规则来自规则文件，需重建图表设备数据</summary>
+    public void NotifyRuleFileSaved(MqttServerInfo server, MqttDeviceInfo device)
+    {
+        if (ReferenceEquals(server, SelectedServer))
+            WorkspaceVm.Refresh(preserveSendTopic: true);
+    }
+
+    /// <summary>当前右侧日志范围</summary>
+    public MqttScopeKind ScopeKind { get; private set; } = MqttScopeKind.Server;
+
+    /// <summary>切换服务器时批量清空选择，避免触发多次范围切换</summary>
+    private bool _syncingSelection;
+
+    private string _newTopicText = string.Empty;
+    /// <summary>主题输入框内容：支持不带通配的具体主题，或带 + / # 的过滤器</summary>
+    public string NewTopicText
+    {
+        get => _newTopicText;
+        set
+        {
+            if (SetProperty(ref _newTopicText, value ?? string.Empty) && _topicInputError.Length > 0)
+                TopicInputError = string.Empty;
+        }
+    }
+
+    private string _topicInputError = string.Empty;
+    /// <summary>主题输入校验错误，空表示无错误</summary>
+    public string TopicInputError
+    {
+        get => _topicInputError;
+        private set => SetProperty(ref _topicInputError, value ?? string.Empty);
+    }
+
+    public RelayCommand AddTopicCommand { get; }
+    public RelayCommand DeleteTopicCommand { get; }
+    public RelayCommand AddServerCommand { get; }
+    public RelayCommand EditServerCommand { get; }
+    public RelayCommand DeleteServerCommand { get; }
+    public RelayCommand ToggleConnectCommand { get; }
+    public RelayCommand ToggleDeviceSearchCommand { get; }
+    public RelayCommand SelectFirstDeviceCommand { get; }
+
+    /// <summary>连接设备列表的过滤视图（按设备 ID/名称/下行主题查找）</summary>
+    public ICollectionView DevicesView { get; }
+
+    private bool _deviceSearchOpen;
+    /// <summary>连接设备查找框是否展开</summary>
+    public bool DeviceSearchOpen
+    {
+        get => _deviceSearchOpen;
+        set
+        {
+            if (!SetProperty(ref _deviceSearchOpen, value))
+                return;
+
+            if (!value)
+                DeviceSearchText = string.Empty;
+        }
+    }
+
+    private string _deviceSearchText = string.Empty;
+    /// <summary>连接设备查找关键字，空表示不过滤</summary>
+    public string DeviceSearchText
+    {
+        get => _deviceSearchText;
+        set
+        {
+            if (!SetProperty(ref _deviceSearchText, value ?? string.Empty))
+                return;
+
+            DevicesView.Refresh();
+        }
+    }
+
+    /// <summary>连接按钮文本：已连接或正在自动重连时显示断开，其余显示连接</summary>
+    public string ConnectActionText
+    {
+        get
+        {
+            if (SelectedServer is { } server && _reconnectCts.ContainsKey(server.Id))
+                return Loc.T("断开");
+
+            return SelectedServer?.State switch
+            {
+                DeviceState.Connected => Loc.T("断开"),
+                DeviceState.Connecting => Loc.T("连接中"),
+                _ => Loc.T("连接")
+            };
+        }
+    }
+
+    /// <summary>服务器右键菜单文本，随当前服务器连接状态切换</summary>
+    public string ConnectServerMenuText => SelectedServer?.State == DeviceState.Connected
+        ? Loc.T("断开服务器")
+        : Loc.T("连接服务器");
+
+    private MqttServerInfo? _selectedServer;
+    /// <summary>选中的服务器；切换服务器只切换右侧视图，不改变连接状态</summary>
+    public MqttServerInfo? SelectedServer
+    {
+        get => _selectedServer;
+        set
+        {
+            if (!SetProperty(ref _selectedServer, value))
+                return;
+
+            HookSelectedServerState();
+            OnSelectedServerChanged();
+            SaveServers();
+        }
+    }
+
+    private void HookSelectedServerState()
+    {
+        if (_stateSubscribedServer is not null)
+            _stateSubscribedServer.PropertyChanged -= OnSelectedServerPropertyChanged;
+
+        _stateSubscribedServer = _selectedServer;
+
+        if (_stateSubscribedServer is not null)
+            _stateSubscribedServer.PropertyChanged += OnSelectedServerPropertyChanged;
+
+        RaisePropertyChanged(nameof(ConnectActionText));
+        RaisePropertyChanged(nameof(ConnectServerMenuText));
+    }
+
+    private void OnSelectedServerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MqttServerInfo.State))
+        {
+            RaisePropertyChanged(nameof(ConnectActionText));
+            RaisePropertyChanged(nameof(ConnectServerMenuText));
+        }
+    }
+
+    private MqttTopicInfo? _selectedTopic;
+    /// <summary>选中的主题过滤器；右侧显示命中该过滤器（含通配）的全部消息</summary>
+    public MqttTopicInfo? SelectedTopic
+    {
+        get => _selectedTopic;
+        set
+        {
+            if (!SetProperty(ref _selectedTopic, value))
+                return;
+
+            if (_syncingSelection)
+                return;
+
+            if (value is not null)
+            {
+                _syncingSelection = true;
+                try
+                {
+                    SelectedDevice = null;
+                }
+                finally
+                {
+                    _syncingSelection = false;
+                }
+
+                ScopeKind = MqttScopeKind.Topic;
+            }
+            else if (ScopeKind == MqttScopeKind.Topic)
+            {
+                ScopeKind = MqttScopeKind.Server;
+            }
+
+            WorkspaceVm.Refresh();
+        }
+    }
+
+    private MqttDeviceInfo? _selectedDevice;
+    /// <summary>选中的连接设备；右侧只显示该设备的消息</summary>
+    public MqttDeviceInfo? SelectedDevice
+    {
+        get => _selectedDevice;
+        set
+        {
+            if (!SetProperty(ref _selectedDevice, value))
+                return;
+
+            if (_syncingSelection)
+                return;
+
+            if (value is not null)
+            {
+                _syncingSelection = true;
+                try
+                {
+                    SelectedTopic = null;
+                }
+                finally
+                {
+                    _syncingSelection = false;
+                }
+
+                ScopeKind = MqttScopeKind.Device;
+            }
+            else if (ScopeKind == MqttScopeKind.Device)
+            {
+                ScopeKind = MqttScopeKind.Server;
+            }
+
+            WorkspaceVm.Refresh();
+        }
+    }
+
     public MqttViewModel()
     {
         Title = "MQTT";
+        CommandRunner = new MqttCommandRunner(this);
+        WorkspaceVm = new MqttWorkspaceViewModel(this);
+        Workspace = WorkspaceVm;
+
+        AddTopicCommand = new RelayCommand(AddTopic);
+        DeleteTopicCommand = new RelayCommand(DeleteSelectedTopic);
+        AddServerCommand = new RelayCommand(AddServer);
+        EditServerCommand = new RelayCommand(EditServer);
+        DeleteServerCommand = new RelayCommand(DeleteServer);
+        ToggleConnectCommand = new RelayCommand(ToggleConnect);
+        ToggleDeviceSearchCommand = new RelayCommand(() => DeviceSearchOpen = !DeviceSearchOpen);
+        SelectFirstDeviceCommand = new RelayCommand(SelectFirstDevice);
+        DevicesView = CollectionViewSource.GetDefaultView(Devices);
+        DevicesView.Filter = o => o is MqttDeviceInfo device && MatchesDeviceSearch(device);
+
+        var (savedServers, selectedId) = MqttServerStore.Load();
+        foreach (var server in savedServers)
+        {
+            SyncDefaultTopicFilters(server);
+            Servers.Add(server);
+        }
+
+        SelectedServer = Servers.FirstOrDefault(s => s.Id == selectedId) ?? Servers.FirstOrDefault();
     }
+
+    /// <summary>把服务器配置（地址、认证信息、主题规则与订阅过滤器）写入磁盘</summary>
+    private void SaveServers()
+        => MqttServerStore.Save(Servers, SelectedServer?.Id);
+
+    private bool MatchesDeviceSearch(MqttDeviceInfo device)
+    {
+        string query = DeviceSearchText.Trim();
+        if (query.Length == 0)
+            return true;
+
+        return device.DeviceId.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || device.DownlinkTopic.Contains(query, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SelectFirstDevice()
+    {
+        var first = Devices.FirstOrDefault(MatchesDeviceSearch);
+        if (first is not null)
+            SelectedDevice = first;
+    }
+
+    /// <summary>回到当前服务器的全部消息</summary>
+    public void ShowAllMessages()
+    {
+        _syncingSelection = true;
+        try
+        {
+            SelectedTopic = null;
+            SelectedDevice = null;
+        }
+        finally
+        {
+            _syncingSelection = false;
+        }
+
+        ScopeKind = MqttScopeKind.Server;
+        WorkspaceVm.Refresh();
+    }
+
+    /// <summary>
+    /// 把目标/应答主题（默认主题规则名或 / 开头的完整主题）解析为实际 MQTT 主题；无法解析返回 false。
+    /// </summary>
+    public static bool TryResolveTopic(
+        MqttServerInfo server, MqttDeviceInfo device, string? topicOrRule, out string topic)
+    {
+        topic = string.Empty;
+        string value = topicOrRule?.Trim() ?? string.Empty;
+        if (value.Length == 0)
+            return false;
+
+        var topicRule = server.TopicRules.FirstOrDefault(r =>
+            string.Equals(r.Name, value, StringComparison.OrdinalIgnoreCase));
+        if (topicRule is not null)
+        {
+            topic = server.BuildTopic(device, topicRule.Name);
+            return true;
+        }
+
+        if (value.StartsWith('/'))
+        {
+            topic = value;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 快捷命令下发：校验启用状态与主题、编码载荷并异步发布到 Broker。
+    /// 成功后返回解析后的应答主题（未配置应答为空），供运行器启动等待判定。
+    /// </summary>
+    public async Task<(bool Ok, string ExpectTopic, string Error)> SendCommandAsync(MqttCommandRule rule)
+    {
+        if (!rule.Enabled)
+            return (false, string.Empty, Loc.T("命令已禁用"));
+
+        var server = SelectedServer;
+        var device = SelectedDevice;
+        if (server is null)
+            return (false, string.Empty, Loc.T("请先选择服务器"));
+
+        if (device is null)
+            return (false, string.Empty, Loc.T("请先选择连接设备"));
+
+        string target = rule.TargetTopic?.Trim() ?? string.Empty;
+        if (target.Length == 0)
+            return (false, string.Empty, Loc.T("目标主题不能为空"));
+
+        if (!TryResolveTopic(server, device, target, out string topic))
+            return (false, string.Empty, Loc.T("目标主题不存在：{0}", target));
+
+        string expectRaw = rule.ExpectTopic?.Trim() ?? string.Empty;
+        string expectTopic = string.Empty;
+        if (expectRaw.Length > 0)
+        {
+            if (!TryResolveTopic(server, device, expectRaw, out string resolvedExpect))
+                return (false, string.Empty, Loc.T("应答主题不存在：{0}", expectRaw));
+            expectTopic = resolvedExpect;
+        }
+
+        string payload = rule.Payload ?? string.Empty;
+        if (!TryEncodePayload(rule, out byte[] bytes, out string encodeError))
+            return (false, string.Empty, encodeError);
+
+        var (ok, error) = await PublishAsync(server, topic, bytes, rule.QoS, rule.Retain,
+            device.DeviceId, payload);
+        return (ok, ok ? expectTopic : string.Empty, error);
+    }
+
+    /// <summary>
+    /// 按命令载荷格式把文本编码为线上字节：
+    /// hex = HEX 文本（校验后按字符原样发送，如 "7B0468005A"）；
+    /// hexbytes = 原始字节（把 HEX 解析成二进制字节）；其余按 UTF-8 文本发送。
+    /// </summary>
+    public static bool TryEncodePayload(MqttCommandRule rule, out byte[] bytes, out string error)
+    {
+        bytes = Array.Empty<byte>();
+        error = string.Empty;
+
+        string payload = rule.Payload ?? string.Empty;
+        if (payload.Length == 0)
+        {
+            error = Loc.T("载荷不能为空");
+            return false;
+        }
+
+        string format = rule.Format?.Trim() ?? string.Empty;
+        if (string.Equals(format, "hexbytes", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryParseHexPayload(payload, out bytes))
+            {
+                error = Loc.T("HEX 载荷格式无效");
+                return false;
+            }
+            return true;
+        }
+
+        if (string.Equals(format, "hex", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!TryParseHexPayload(payload, out _))
+            {
+                error = Loc.T("HEX 载荷格式无效");
+                return false;
+            }
+            bytes = Encoding.UTF8.GetBytes(payload);
+            return true;
+        }
+
+        bytes = Encoding.UTF8.GetBytes(payload);
+        return true;
+    }
+
+    /// <summary>向已连接的服务器异步发布一条消息，成功后写入发送日志；等待发布期间不阻塞 UI 线程</summary>
+    public async Task<(bool Ok, string Error)> PublishAsync(MqttServerInfo server, string topic,
+        byte[] payloadBytes, int qos, bool retain, string deviceId, string displayPayload)
+    {
+        if (!_connections.TryGetValue(server.Id, out var connection) || !connection.IsConnected)
+            return (false, Loc.T("服务器未连接"));
+
+        if (topic.Contains('+') || topic.Contains('#'))
+            return (false, Loc.T("发布主题不能包含通配符"));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await connection.PublishAsync(topic, payloadBytes, qos, retain, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, Loc.T("发送超时"));
+        }
+        catch (Exception ex)
+        {
+            return (false, Loc.T("发送失败：{0}", ex.GetBaseException().Message));
+        }
+
+        server.LastSendTopic = topic;
+        SaveServers();
+
+        var entry = new MqttLogEntry
+        {
+            Time = DateTime.Now,
+            IsTx = true,
+            DeviceId = deviceId,
+            Topic = topic,
+            Payload = displayPayload,
+            PayloadBytes = payloadBytes,
+            QoS = Math.Clamp(qos, 0, 2),
+            Retain = retain
+        };
+        AppendMessage(server, entry);
+        return (true, string.Empty);
+    }
+
+    public static bool TryParseHexPayload(string text, out byte[] bytes)
+    {
+        var hex = new StringBuilder(text.Length);
+        foreach (char c in text)
+        {
+            if (char.IsWhiteSpace(c) || c is ',' or '-' or ':')
+                continue;
+            hex.Append(c);
+        }
+
+        if (hex.Length == 0 || hex.Length % 2 != 0)
+        {
+            bytes = Array.Empty<byte>();
+            return false;
+        }
+
+        try
+        {
+            bytes = Convert.FromHexString(hex.ToString());
+            return true;
+        }
+        catch (FormatException)
+        {
+            bytes = Array.Empty<byte>();
+            return false;
+        }
+    }
+
+    private void ToggleConnect()
+        => _ = ToggleConnectAsync(SelectedServer);
+
+    /// <summary>连接或断开当前服务器</summary>
+    public async Task ToggleConnectAsync(MqttServerInfo? server)
+    {
+        if (server is null)
+            return;
+
+        if (_reconnectCts.ContainsKey(server.Id))
+        {
+            await DisconnectServerAsync(server);
+            return;
+        }
+
+        if (server.State == DeviceState.Connecting)
+            return;
+
+        if (server.State == DeviceState.Connected)
+        {
+            await DisconnectServerAsync(server);
+            return;
+        }
+
+        await ConnectManualAsync(server);
+    }
+
+    private async Task ConnectManualAsync(MqttServerInfo server)
+    {
+        if (string.IsNullOrWhiteSpace(server.Host))
+        {
+            server.State = DeviceState.Error;
+            server.ErrorMessage = Loc.T("Broker 地址不能为空");
+            return;
+        }
+
+        server.ErrorMessage = null;
+        server.State = DeviceState.Connecting;
+
+        var (connection, error) = await OpenConnectionAsync(server, CancellationToken.None);
+        if (connection is not null)
+        {
+            _connections[server.Id] = connection;
+            server.State = DeviceState.Connected;
+            server.ErrorMessage = null;
+            return;
+        }
+
+        if (!Servers.Contains(server))
+            return;
+
+        server.State = DeviceState.Error;
+        server.ErrorMessage = error ?? Loc.T("连接已取消");
+    }
+
+    /// <summary>建立底层连接并按当前主题列表订阅；失败或取消时释放并返回原因</summary>
+    private async Task<(MqttConnection? Connection, string? Error)> OpenConnectionAsync(
+        MqttServerInfo server, CancellationToken cancellationToken)
+    {
+        var connection = new MqttConnection(server);
+        connection.MessageReceived += message => OnMessageReceived(server, connection, message);
+        connection.Disconnected += reason => OnConnectionLost(server, connection, reason);
+
+        try
+        {
+            await connection.ConnectAsync(server.Topics.Select(t => (t.Topic, t.QoS)), cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            await connection.DisposeAsync();
+            return (null, null);
+        }
+        catch (Exception ex)
+        {
+            await connection.DisposeAsync();
+            return (null, ex.GetBaseException().Message);
+        }
+
+        if (cancellationToken.IsCancellationRequested || !Servers.Contains(server))
+        {
+            await connection.DisposeAsync();
+            return (null, null);
+        }
+
+        return (connection, null);
+    }
+
+    private void StartAutoReconnect(MqttServerInfo server, string reason)
+    {
+        if (!Servers.Contains(server))
+            return;
+
+        CancelReconnect(server.Id);
+        var cts = new CancellationTokenSource();
+        _reconnectCts[server.Id] = cts;
+        RaisePropertyChanged(nameof(ConnectActionText));
+        _ = AutoReconnectLoopAsync(server, reason, cts);
+    }
+
+    private async Task AutoReconnectLoopAsync(MqttServerInfo server, string reason, CancellationTokenSource cts)
+    {
+        CancellationToken token = cts.Token;
+        server.State = DeviceState.Error;
+        server.ErrorMessage = reason;
+
+        try
+        {
+            for (int attempt = 1; attempt <= MaxReconnectAttempts && !token.IsCancellationRequested; attempt++)
+            {
+                await Task.Delay(ReconnectDelayMs, token);
+                if (!Servers.Contains(server))
+                    return;
+
+                server.State = DeviceState.Connecting;
+                var (connection, error) = await OpenConnectionAsync(server, token);
+                if (token.IsCancellationRequested)
+                    return;
+
+                if (connection is not null)
+                {
+                    _connections[server.Id] = connection;
+                    server.State = DeviceState.Connected;
+                    server.ErrorMessage = null;
+                    return;
+                }
+
+                server.State = DeviceState.Error;
+                if (error is not null)
+                    server.ErrorMessage = error;
+
+                if (attempt == MaxReconnectAttempts)
+                    server.ErrorMessage = Loc.T("重连 {0} 次失败：{1}", MaxReconnectAttempts, error ?? reason);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 主动取消或修改/删除服务器
+        }
+        finally
+        {
+            bool canceled = token.IsCancellationRequested;
+            cts.Dispose();
+
+            if (_reconnectCts.TryGetValue(server.Id, out var current) && ReferenceEquals(current, cts))
+            {
+                _reconnectCts.Remove(server.Id);
+                RaisePropertyChanged(nameof(ConnectActionText));
+
+                if (canceled && Servers.Contains(server) && server.State != DeviceState.Connected)
+                {
+                    server.State = DeviceState.Disconnected;
+                    server.ErrorMessage = null;
+                }
+            }
+        }
+    }
+
+    private void CancelReconnect(string serverId)
+    {
+        if (_reconnectCts.TryGetValue(serverId, out var cts))
+        {
+            cts.Cancel();
+            RaisePropertyChanged(nameof(ConnectActionText));
+        }
+    }
+
+    private async Task DisconnectServerAsync(MqttServerInfo server)
+    {
+        CancelReconnect(server.Id);
+        CommandRunner.StopForServer(server);
+
+        if (!_connections.Remove(server.Id, out var connection))
+        {
+            server.State = DeviceState.Disconnected;
+            server.ErrorMessage = null;
+            MarkDevicesOffline(server);
+            return;
+        }
+
+        try
+        {
+            await connection.DisconnectAsync();
+        }
+        catch
+        {
+            // 断开异常不影响释放客户端
+        }
+
+        await connection.DisposeAsync();
+        server.State = DeviceState.Disconnected;
+        server.ErrorMessage = null;
+        MarkDevicesOffline(server);
+    }
+
+    private static void MarkDevicesOffline(MqttServerInfo server)
+    {
+        foreach (var device in server.Devices)
+            device.State = DeviceState.Disconnected;
+    }
+
+    private void OnMessageReceived(MqttServerInfo server, MqttConnection connection, MqttIncomingMessage message)
+    {
+        OnUi(() =>
+        {
+            if (!_connections.TryGetValue(server.Id, out var current) || !ReferenceEquals(current, connection))
+                return;
+
+            HandleIncomingMessage(server, message);
+        });
+    }
+
+    private void HandleIncomingMessage(MqttServerInfo server, MqttIncomingMessage message)
+    {
+        DateTime now = DateTime.Now;
+        string deviceId = string.Empty;
+
+        if (server.TryParseTopic(message.Topic, out string model, out string parsedDeviceId, out _))
+        {
+            deviceId = parsedDeviceId;
+            var device = server.Devices.FirstOrDefault(d =>
+                string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            if (device is null)
+            {
+                device = new MqttDeviceInfo
+                {
+                    DeviceId = deviceId,
+                    ServerId = server.Id,
+                    Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model,
+                    Source = "auto"
+                };
+                device.UplinkTopic = server.BuildTopic(device, "uplink");
+                device.DownlinkTopic = server.BuildTopic(device, "downlink");
+                server.Devices.Add(device);
+                if (ReferenceEquals(server, SelectedServer))
+                    Devices.Add(device);
+            }
+
+            device.State = DeviceState.Connected;
+            device.ErrorMessage = null;
+            device.LastSeen = now;
+        }
+
+        var entry = new MqttLogEntry
+        {
+            Time = now,
+            IsTx = false,
+            DeviceId = deviceId,
+            Topic = message.Topic,
+            Payload = message.Payload,
+            PayloadBytes = message.Bytes ?? Array.Empty<byte>(),
+            QoS = message.QoS,
+            Retain = message.Retain
+        };
+        AppendMessage(server, entry);
+        CommandRunner.OnIncomingMessage(server, message);
+    }
+
+    private void OnConnectionLost(MqttServerInfo server, MqttConnection connection, string reason)
+    {
+        OnUi(() =>
+        {
+            if (!_connections.TryGetValue(server.Id, out var current))
+                return;
+
+            if (!ReferenceEquals(current, connection))
+                return;
+
+            _connections.Remove(server.Id);
+            _ = connection.DisposeAsync();
+            CommandRunner.StopForServer(server);
+            server.State = DeviceState.Error;
+            server.ErrorMessage = reason;
+            MarkDevicesOffline(server);
+            StartAutoReconnect(server, reason);
+        });
+    }
+
+    private async Task SubscribeTopicAsync(MqttServerInfo server, MqttConnection connection, string topic, int qos)
+    {
+        try
+        {
+            await connection.SubscribeAsync(topic, qos);
+        }
+        catch (Exception ex)
+        {
+            OnUi(() =>
+            {
+                if (ReferenceEquals(server, SelectedServer))
+                    TopicInputError = Loc.T("订阅失败：{0}", ex.GetBaseException().Message);
+            });
+        }
+    }
+
+    private async Task UnsubscribeTopicAsync(MqttConnection connection, string topic)
+    {
+        try
+        {
+            await connection.UnsubscribeAsync(topic);
+        }
+        catch (Exception ex)
+        {
+            Services.LogService.Current.Error("Mqtt", "Unsubscribe", $"取消订阅 {topic} 失败：{ex.Message}");
+        }
+    }
+
+    private static void OnUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+            action();
+        else
+            dispatcher.BeginInvoke(action);
+    }
+
+    /// <summary>追加一条消息并更新主题/设备计数；只增量刷新当前工作区</summary>
+    public void AppendMessage(MqttServerInfo server, MqttLogEntry entry)
+    {
+        server.Messages.Add(entry);
+
+        foreach (var topic in server.Topics)
+        {
+            if (MqttTopicFilter.Matches(topic.Topic, entry.Topic))
+                topic.MessageCount++;
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.DeviceId))
+        {
+            var device = server.Devices.FirstOrDefault(d =>
+                string.Equals(d.DeviceId, entry.DeviceId, StringComparison.OrdinalIgnoreCase));
+            if (device is not null)
+            {
+                device.LastSeen = entry.Time;
+                device.MessageCount++;
+            }
+        }
+
+        if (ReferenceEquals(server, SelectedServer))
+            WorkspaceVm.AppendEntry(server, entry);
+    }
+
+    private void AddTopic()
+    {
+        var server = SelectedServer;
+        if (server is null)
+        {
+            TopicInputError = Loc.T("请先选择服务器");
+            return;
+        }
+
+        string filter = NewTopicText.Trim();
+        if (!MqttTopicFilter.TryValidate(filter, out string error))
+        {
+            TopicInputError = error;
+            return;
+        }
+
+        if (server.Topics.Any(t => string.Equals(t.Topic, filter, StringComparison.Ordinal)))
+        {
+            TopicInputError = Loc.T("主题已存在");
+            return;
+        }
+
+        var topic = new MqttTopicInfo
+        {
+            Topic = filter,
+            ServerId = server.Id,
+            QoS = 0
+        };
+        server.Topics.Add(topic);
+        Topics.Add(topic);
+        RecalculateCounts(server);
+        NewTopicText = string.Empty;
+        TopicInputError = string.Empty;
+        SelectedTopic = topic;
+        SaveServers();
+
+        if (_connections.TryGetValue(server.Id, out var connection) && connection.IsConnected)
+            _ = SubscribeTopicAsync(server, connection, topic.Topic, topic.QoS);
+    }
+
+    private void DeleteSelectedTopic()
+    {
+        var server = SelectedServer;
+        var topic = SelectedTopic;
+        if (server is null || topic is null)
+            return;
+
+        _syncingSelection = true;
+        try
+        {
+            SelectedTopic = null;
+        }
+        finally
+        {
+            _syncingSelection = false;
+        }
+
+        server.Topics.Remove(topic);
+        Topics.Remove(topic);
+        if (ScopeKind == MqttScopeKind.Topic)
+            ScopeKind = MqttScopeKind.Server;
+        RecalculateCounts(server);
+        WorkspaceVm.Refresh();
+        SaveServers();
+
+        if (_connections.TryGetValue(server.Id, out var connection) && connection.IsConnected)
+            _ = UnsubscribeTopicAsync(connection, topic.Topic);
+    }
+
+    private void AddServer()
+    {
+        var server = new MqttServerInfo
+        {
+            Name = Loc.T("新服务器"),
+            Host = "127.0.0.1",
+            Port = 1883
+        };
+        foreach (var rule in MqttDefaultTopics.CreateRules())
+            server.TopicRules.Add(rule);
+
+        var window = new MqttServerEditorWindow(server);
+        if (Application.Current?.MainWindow is { } owner)
+            window.Owner = owner;
+
+        if (window.ShowDialog() != true)
+            return;
+
+        ApplyEditorResult(server, window);
+        SyncDefaultTopicFilters(server);
+        Servers.Add(server);
+        SelectedServer = server;
+        SaveServers();
+    }
+
+    private void EditServer()
+    {
+        var server = SelectedServer;
+        if (server is null)
+            return;
+
+        if (server.State == DeviceState.Connecting && !_reconnectCts.ContainsKey(server.Id))
+        {
+            MessageBox.Show(Loc.T("服务器正在连接，请稍候再操作"), Loc.T("服务器设置"),
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        CancelReconnect(server.Id);
+
+        var window = new MqttServerEditorWindow(server);
+        if (Application.Current?.MainWindow is { } owner)
+            window.Owner = owner;
+
+        if (window.ShowDialog() != true)
+            return;
+
+        _ = ApplyServerEditAsync(server, window);
+    }
+
+    private async Task ApplyServerEditAsync(MqttServerInfo server, MqttServerEditorWindow window)
+    {
+        if (_connections.ContainsKey(server.Id))
+            await DisconnectServerAsync(server);
+
+        ApplyEditorResult(server, window);
+        SyncDefaultTopicFilters(server);
+        OnSelectedServerChanged();
+        SaveServers();
+    }
+
+    private void DeleteServer()
+    {
+        var server = SelectedServer;
+        if (server is null)
+            return;
+
+        if (MessageBox.Show(Loc.T("确定删除服务器“{0}”？", server.Name), Loc.T("删除服务器"),
+                MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+
+        if (_connections.ContainsKey(server.Id) || _reconnectCts.ContainsKey(server.Id))
+            _ = DisconnectServerAsync(server);
+
+        int index = Servers.IndexOf(server);
+        Servers.Remove(server);
+        CommandRunner.StopForServer(server);
+        SelectedServer = Servers.Count == 0
+            ? null
+            : Servers[Math.Min(Math.Max(index, 0), Servers.Count - 1)];
+        SaveServers();
+    }
+
+    private static void ApplyEditorResult(MqttServerInfo server, MqttServerEditorWindow window)
+    {
+        server.Name = window.ResultName;
+        server.Host = window.ResultHost;
+        server.Port = window.ResultPort;
+        server.Username = window.ResultUsername;
+        server.Password = window.ResultPassword;
+        server.ClientId = window.ResultClientId;
+        server.DefaultModel = window.ResultModel;
+        server.TopicTemplate = window.ResultTemplate;
+        server.TopicRules.Clear();
+        foreach (var rule in window.ResultRules)
+            server.TopicRules.Add(new MqttTopicRule { Name = rule.Name, IsDeviceUplink = rule.IsDeviceUplink });
+    }
+
+    /// <summary>
+    /// 按服务器默认型号重建一条通配订阅过滤器（如 /scb/+/#）；用户自定义主题保留不动。
+    /// 具体设备主题（uplink/downlink/join/ota 等）由默认主题规则生成，供设备主题下拉使用。
+    /// </summary>
+    private static void SyncDefaultTopicFilters(MqttServerInfo server)
+    {
+        foreach (var oldTopic in server.Topics.Where(t => t.IsDefaultRule).ToList())
+            server.Topics.Remove(oldTopic);
+
+        string filter = server.BuildModelFilter();
+        if (!server.Topics.Any(t => string.Equals(t.Topic, filter, StringComparison.Ordinal)))
+        {
+            string model = string.IsNullOrWhiteSpace(server.DefaultModel) ? "+" : server.DefaultModel;
+            server.Topics.Add(new MqttTopicInfo
+            {
+                Topic = filter,
+                ServerId = server.Id,
+                QoS = 0,
+                Description = Loc.T("型号 {0} · 全部主题", model),
+                IsDefaultRule = true
+            });
+        }
+
+        RecalculateCounts(server);
+    }
+
+    private static void RecalculateCounts(MqttServerInfo server)
+    {
+        foreach (var topic in server.Topics)
+            topic.MessageCount = server.Messages.Count(m => MqttTopicFilter.Matches(topic.Topic, m.Topic));
+
+        foreach (var device in server.Devices)
+            device.MessageCount = server.Messages.Count(m =>
+                string.Equals(m.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void OnSelectedServerChanged()
+    {
+        _syncingSelection = true;
+        try
+        {
+            SelectedTopic = null;
+            SelectedDevice = null;
+        }
+        finally
+        {
+            _syncingSelection = false;
+        }
+
+        ScopeKind = MqttScopeKind.Server;
+        NewTopicText = string.Empty;
+        TopicInputError = string.Empty;
+        DeviceSearchOpen = false;
+        Topics.Clear();
+        Devices.Clear();
+
+        if (_selectedServer is not null)
+        {
+            foreach (var topic in _selectedServer.Topics)
+                Topics.Add(topic);
+            foreach (var device in _selectedServer.Devices)
+                Devices.Add(device);
+        }
+
+        WorkspaceVm.Refresh();
+    }
+
 }

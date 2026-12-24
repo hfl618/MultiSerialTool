@@ -15,7 +15,7 @@ namespace MultiSerialTool.ViewModels;
 public class MainViewModel : ViewModelBase, IDisposable
 {
     /// <summary>协议下拉选项</summary>
-    public List<string> Protocols { get; } = new() { "串口", "TCP", "仪器" };
+    public List<string> Protocols { get; } = new() { "串口", "MQTT", "TCP", "仪器" };
 
     private string _currentProtocol = "串口";
     /// <summary>当前选中的协议</summary>
@@ -32,9 +32,8 @@ public class MainViewModel : ViewModelBase, IDisposable
             if (SetProperty(ref _currentProtocol, value))
             {
                 // 切换协议即换页：停留的 设置/LOG 覆盖层随之关闭
-                _overlay = null;
+                SetOverlay(null);
                 SwitchPage(value);
-                RaiseRightContent();
             }
         }
     }
@@ -49,13 +48,31 @@ public class MainViewModel : ViewModelBase, IDisposable
 
     private object? _overlay;
     /// <summary>
-    /// 右侧实际内容：有覆盖层（设置页）时显示覆盖层，否则显示当前协议工作区。
+    /// 右侧实际内容：有覆盖层（设置页/日志页）时显示覆盖层，否则显示当前协议工作区。
     /// </summary>
     public object? RightContent =>
         _overlay ?? (CurrentViewModel as ProtocolViewModelBase)?.Workspace;
 
+    /// <summary>右侧覆盖层内容（设置/LOG），无覆盖层时为 null</summary>
+    public object? OverlayContent => _overlay;
+
     /// <summary>设置/日志覆盖层是否打开（供 Esc 返回设备区判断）</summary>
     public bool HasOverlay => _overlay is not null;
+
+    /// <summary>串口 ViewModel（常驻单例）</summary>
+    public SerialViewModel SerialViewModel { get; }
+
+    /// <summary>MQTT ViewModel（常驻单例）</summary>
+    public MqttViewModel MqttViewModel { get; }
+
+    /// <summary>TCP ViewModel（常驻单例）</summary>
+    public TcpViewModel TcpViewModel { get; }
+
+    /// <summary>串口工作区 ViewModel（常驻单例）</summary>
+    public object? SerialWorkspace => SerialViewModel.Workspace;
+
+    /// <summary>MQTT 工作区 ViewModel（常驻单例）</summary>
+    public object? MqttWorkspace => MqttViewModel.Workspace;
 
     public RelayCommand ShowSettingsCommand { get; }
     public RelayCommand ShowWorkspaceCommand { get; }
@@ -66,36 +83,26 @@ public class MainViewModel : ViewModelBase, IDisposable
     public RelayCommand ShowAboutCommand { get; }
 
     // ===== 各协议 VM 单例缓存：
-    // 协议切换只在这几个已存在的实例间切换，绝不重新 new。
-    // 这样串口连接、设备状态、收发历史、发送草稿等全部随实例保留，
-    // 也不会因重复创建 SerialViewModel 而产生第二个串口句柄、造成端口占用冲突。
-    private SerialViewModel? _serialViewModel;
-    private TcpViewModel? _tcpViewModel;
-    private MqttViewModel? _mqttViewModel;
+    // 协议切换只在这几个常驻实例间切换显隐，绝不重建视图或 VM。
+    // 串口/MQTT 连接、设备状态、收发历史、发送草稿、列表滚动位置全部保留。
     private LogViewModel? _logViewModel;
 
     public MainViewModel()
     {
-        CurrentViewModel = GetSerialViewModel();
+        SerialViewModel = new SerialViewModel();
+        MqttViewModel = new MqttViewModel();
+        TcpViewModel = new TcpViewModel();
+        CurrentViewModel = SerialViewModel;
 
-        ShowSettingsCommand = new RelayCommand(() =>
-        {
-            _overlay = new SettingsViewModel();
-            RaiseRightContent();
-        });
-        ShowWorkspaceCommand = new RelayCommand(() =>
-        {
-            _overlay = null;
-            RaiseRightContent();
-        });
+        ShowSettingsCommand = new RelayCommand(() => SetOverlay(new SettingsViewModel()));
+        ShowWorkspaceCommand = new RelayCommand(() => SetOverlay(null));
         ShowLogCommand = new RelayCommand(() =>
         {
             // 复用同一个实例：级别过滤与滚动位置保留，
             // 也避免每次都新建 VM 重复挂 DirectoryChanged 事件（旧 VM 无法回收）。
             _logViewModel ??= new LogViewModel();
             _logViewModel.OnPageActivated();
-            _overlay = _logViewModel;
-            RaiseRightContent();
+            SetOverlay(_logViewModel);
         });
 
         SwitchLanguageCommand = new RelayCommand<string>(SwitchLanguage);
@@ -139,27 +146,28 @@ public class MainViewModel : ViewModelBase, IDisposable
     private void RaiseRightContent()
         => RaisePropertyChanged(nameof(RightContent));
 
+    /// <summary>设置或关闭右侧覆盖层，并通知显隐相关绑定</summary>
+    private void SetOverlay(object? overlay)
+    {
+        _overlay = overlay;
+        RaisePropertyChanged(nameof(OverlayContent));
+        RaisePropertyChanged(nameof(HasOverlay));
+        RaiseRightContent();
+    }
+
     /// <summary>
-    /// 根据协议名切换左侧设备页面：全部复用缓存的单例，不销毁、不重建。
-    /// （覆盖层 设置/LOG 只改 RightContent，不经过这里，设备实例始终存活。）
+    /// 根据协议名切换左侧设备页：全部复用常驻实例，不销毁、不重建，
+    /// 也不在切页时重新扫描端口或改变已有连接状态。
     /// </summary>
     private void SwitchPage(string protocol)
     {
         CurrentViewModel = protocol switch
         {
-            "TCP" => _tcpViewModel ??= new TcpViewModel(),
-            "MQTT" => _mqttViewModel ??= new MqttViewModel(),
-            _ => GetSerialViewModel()
+            "TCP" => TcpViewModel,
+            "MQTT" => MqttViewModel,
+            _ => SerialViewModel
         };
-
-        // 切回串口页：对所有在线端口静默补连，已连接设备保留不断开
-        if (CurrentViewModel is SerialViewModel serial)
-            serial.OnPageActivated();
     }
-
-    /// <summary>串口页单例（懒加载，首次进入或启动时创建唯一实例）</summary>
-    private SerialViewModel GetSerialViewModel()
-        => _serialViewModel ??= new SerialViewModel();
 
     private bool _disposed;
 
@@ -173,6 +181,6 @@ public class MainViewModel : ViewModelBase, IDisposable
             return;
         _disposed = true;
 
-        _serialViewModel?.Dispose();
+        SerialViewModel?.Dispose();
     }
 }

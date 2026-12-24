@@ -21,6 +21,9 @@ public sealed class StreamFramer : IDisposable
     /// <summary>二进制帧最小长度：6 帧头 + 1 Length + 命令 + 内层和 + 外层和</summary>
     private const int MinFrameLength = 8;
 
+    /// <summary>Modbus RTU 模式：按功能码推算整帧长度，不按 CR/LF 切行</summary>
+    public bool ModbusRtuMode { get; set; }
+
     private readonly DispatcherTimer _idleTimer;
     private readonly List<byte> _buffer = new();
     private DateTime _startTime;
@@ -63,6 +66,12 @@ public sealed class StreamFramer : IDisposable
 
     private void ProcessBuffer()
     {
+        if (ModbusRtuMode)
+        {
+            ProcessModbusBuffer();
+            return;
+        }
+
         while (_buffer.Count > 0)
         {
             if (StartsWithHeader())
@@ -96,6 +105,21 @@ public sealed class StreamFramer : IDisposable
             _buffer.RemoveRange(0, lineEnd + termLen);
             if (line.Length > 0)
                 Emit(_startTime, line, RxUnitKind.TextLine);
+        }
+    }
+
+    /// <summary>Modbus RTU 封帧：按功能码算出整帧长度，等齐后整帧取出；算不出则等空闲兜底</summary>
+    private void ProcessModbusBuffer()
+    {
+        while (_buffer.Count > 0)
+        {
+            if (!ModbusRtu.TryGetFrameLength(_buffer, 0, _buffer.Count, out int length)
+                || _buffer.Count < length)
+                return;
+
+            var frame = _buffer.Take(length).ToArray();
+            _buffer.RemoveRange(0, length);
+            Emit(_startTime, frame, RxUnitKind.Binary);
         }
     }
 

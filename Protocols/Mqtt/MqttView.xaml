@@ -3,25 +3,413 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-             xmlns:local="clr-namespace:MultiSerialTool.Protocols.Mqtt"
+             xmlns:dx="http://schemas.devexpress.com/winfx/2008/xaml/core"
              xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
              mc:Ignorable="d"
-             d:DesignHeight="450" d:DesignWidth="800">
-    <DockPanel Margin="8">
-        <!-- MQTT 连接表格 -->
-        <DataGrid AutoGenerateColumns="False"
-                  CanUserAddRows="False"
-                  CanUserResizeColumns="True"
-                  HorizontalScrollBarVisibility="Auto"
-                  VerticalScrollBarVisibility="Auto"
-                  GridLinesVisibility="All"
-                  HeadersVisibility="Column">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="{loc:Translate 连接名字}"   Width="150" MinWidth="80"/>
-                <DataGridTextColumn Header="{loc:Translate Broker 地址}" Width="200" MinWidth="100"/>
-                <DataGridTextColumn Header="{loc:Translate 端口}"       Width="100" MinWidth="80"/>
-                <DataGridTextColumn Header="Client ID" Width="160" MinWidth="100"/>
-            </DataGrid.Columns>
-        </DataGrid>
-    </DockPanel>
+             d:DesignHeight="600" d:DesignWidth="240">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <Style x:Key="SectionHeaderBorder" TargetType="Border">
+            <Setter Property="Background" Value="#ECEFF1"/>
+            <Setter Property="BorderBrush" Value="#CFD8DC"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="6,3"/>
+        </Style>
+
+        <Style x:Key="SectionHeaderText" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#263238"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="SectionCountText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="#78909C"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="4,0,0,0"/>
+        </Style>
+
+        <!-- 服务器/设备行：状态配色 + 紧凑行高；未选中深色描边、选中白色 2px 描边 -->
+        <Style x:Key="StatusListItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="ToolTip" Value="{Binding StatusText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="#616161"
+                                BorderBrush="#55000000" BorderThickness="1"
+                                Padding="5,1" SnapsToDevicePixels="True">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFFFFF"/>
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="Bd" Property="Padding" Value="4,0"/>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding State}" Value="Connected">
+                                <Setter TargetName="Bd" Property="Background" Value="#2E7D32"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding State}" Value="Disconnected">
+                                <Setter TargetName="Bd" Property="Background" Value="#616161"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding State}" Value="Connecting">
+                                <Setter TargetName="Bd" Property="Background" Value="#F9A825"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding State}" Value="Error">
+                                <Setter TargetName="Bd" Property="Background" Value="#C62828"/>
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 设备行：状态配色 + 紧凑行高；选中黑色 2px 描边 -->
+        <Style x:Key="DeviceListItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="ToolTip" Value="{Binding StatusText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="#616161"
+                                BorderBrush="#55000000" BorderThickness="1"
+                                Padding="5,1" SnapsToDevicePixels="True">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#000000"/>
+                                <Setter TargetName="Bd" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="Bd" Property="Padding" Value="4,0"/>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding State}" Value="Connected">
+                                <Setter TargetName="Bd" Property="Background" Value="#2E7D32"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding State}" Value="Disconnected">
+                                <Setter TargetName="Bd" Property="Background" Value="#616161"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding State}" Value="Connecting">
+                                <Setter TargetName="Bd" Property="Background" Value="#F9A825"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding State}" Value="Error">
+                                <Setter TargetName="Bd" Property="Background" Value="#C62828"/>
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 主题列表行：普通可选项 -->
+        <Style x:Key="PlainListItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="#263238"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent"
+                                BorderBrush="Transparent" BorderThickness="1"
+                                Padding="6,3" SnapsToDevicePixels="True">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#EEF5FD"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#D3E9FD"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#64B5F6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="EmptyTextStyle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#90A4AE"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="0,2,0,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="1*" MinHeight="48"/>
+            <RowDefinition Height="3"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="1.15*" MinHeight="48"/>
+            <RowDefinition Height="3"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="1.35*" MinHeight="56"/>
+        </Grid.RowDefinitions>
+
+        <!-- ===== 服务器 ===== -->
+        <Border Grid.Row="0" Style="{StaticResource SectionHeaderBorder}">
+            <DockPanel>
+                <Button DockPanel.Dock="Right"
+                        Content="{Binding ConnectActionText}"
+                        Height="20" Padding="6,0" Margin="0,0,4,0"
+                        Command="{Binding ToggleConnectCommand}"
+                        ToolTip="{loc:Translate 连接或断开所选服务器}"/>
+                <Button DockPanel.Dock="Right"
+                        Content="+"
+                        Width="20" Height="20" Padding="0"
+                        Command="{Binding AddServerCommand}"
+                        ToolTip="{loc:Translate 新建服务器}"/>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{loc:Translate 服务器}" Style="{StaticResource SectionHeaderText}"/>
+                    <TextBlock Text="{Binding Servers.Count, StringFormat='({0})'}" Style="{StaticResource SectionCountText}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <ListBox ItemsSource="{Binding Servers}"
+                     SelectedItem="{Binding SelectedServer, Mode=TwoWay}"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     SelectionMode="Single"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ItemContainerStyle="{StaticResource StatusListItemStyle}">
+                <ListBox.InputBindings>
+                    <MouseBinding MouseAction="LeftDoubleClick"
+                                  Command="{Binding ToggleConnectCommand}"/>
+                </ListBox.InputBindings>
+                <ListBox.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="{loc:Translate 新建服务器}"
+                                  Command="{Binding PlacementTarget.DataContext.AddServerCommand,
+                                            RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                        <MenuItem Header="{Binding PlacementTarget.DataContext.ConnectServerMenuText,
+                                            RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                  Command="{Binding PlacementTarget.DataContext.ToggleConnectCommand,
+                                            RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                        <MenuItem Header="{loc:Translate 编辑服务器}"
+                                  Command="{Binding PlacementTarget.DataContext.EditServerCommand,
+                                            RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                        <MenuItem Header="{loc:Translate 删除服务器}"
+                                  Command="{Binding PlacementTarget.DataContext.DeleteServerCommand,
+                                            RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                    </ContextMenu>
+                </ListBox.ContextMenu>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel>
+                            <TextBlock Text="{Binding Name}"
+                                       FontWeight="SemiBold"
+                                       Foreground="White"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <DockPanel Margin="0,1,0,0">
+                                <TextBlock DockPanel.Dock="Right"
+                                           Text="{Binding StatusShortText}"
+                                           FontSize="11"
+                                           Foreground="White"
+                                           Opacity="0.9"
+                                           Margin="4,0,0,0"/>
+                                <TextBlock Text="{Binding Address}"
+                                           FontSize="11"
+                                           Foreground="White"
+                                           Opacity="0.85"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="{loc:Translate 暂无服务器}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyTextStyle}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Servers.Count}" Value="0">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Grid>
+
+        <GridSplitter Grid.Row="2" Height="3" ResizeDirection="Rows"
+                      ResizeBehavior="PreviousAndNext"
+                      HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                      Background="#CFD8DC" Cursor="SizeNS"/>
+
+        <!-- ===== 主题（当前服务器） ===== -->
+        <Border Grid.Row="3" Style="{StaticResource SectionHeaderBorder}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{loc:Translate 主题}" Style="{StaticResource SectionHeaderText}"/>
+                <TextBlock Text="{Binding Topics.Count, StringFormat='({0})'}" Style="{StaticResource SectionCountText}"/>
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="6">
+            <ListBox ItemsSource="{Binding Topics}"
+                     SelectedItem="{Binding SelectedTopic, Mode=TwoWay}"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     SelectionMode="Single"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ItemContainerStyle="{StaticResource PlainListItemStyle}">
+                <ListBox.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem Header="{loc:Translate 删除主题}"
+                                  Command="{Binding PlacementTarget.DataContext.DeleteTopicCommand,
+                                            RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                    </ContextMenu>
+                </ListBox.ContextMenu>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel ToolTip="{Binding Topic}">
+                            <TextBlock Text="{Binding Topic}"
+                                       TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding DetailText}"
+                                       FontSize="10"
+                                       Foreground="#78909C"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="{loc:Translate 暂无主题}">
+                <TextBlock.Style>
+                    <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyTextStyle}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Topics.Count}" Value="0">
+                                <Setter Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </TextBlock.Style>
+            </TextBlock>
+        </Grid>
+
+        <!-- 自定义主题/订阅：输入框 + 添加/删除 -->
+        <Grid Grid.Row="4" Margin="4,3,4,2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox Grid.Column="0" Height="24" VerticalContentAlignment="Center" FontSize="11"
+                     Text="{Binding NewTopicText, UpdateSourceTrigger=PropertyChanged}"
+                     ToolTip="{loc:Translate 输入主题或通配符，例如 /型号/+/uplink 或 /型号/+/#}"/>
+            <Button Grid.Column="1" Content="+" Width="24" Height="24" Padding="0" Margin="3,0,0,0"
+                    Command="{Binding AddTopicCommand}"
+                    ToolTip="{loc:Translate 添加主题/订阅}"/>
+            <Button Grid.Column="2" Content="−" Width="24" Height="24" Padding="0" Margin="3,0,0,0"
+                    Command="{Binding DeleteTopicCommand}"
+                    ToolTip="{loc:Translate 删除选中主题}"/>
+        </Grid>
+
+        <TextBlock Grid.Row="5" Text="{Binding TopicInputError}"
+                   Foreground="#C62828" FontSize="10" Margin="6,0,4,2" TextWrapping="Wrap">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock">
+                    <Setter Property="Visibility" Value="Visible"/>
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding TopicInputError}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+
+        <GridSplitter Grid.Row="7" Height="3" ResizeDirection="Rows"
+                      ResizeBehavior="PreviousAndNext"
+                      HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                      Background="#CFD8DC" Cursor="SizeNS"/>
+
+        <!-- ===== 连接设备（当前服务器） ===== -->
+        <Border Grid.Row="8" Style="{StaticResource SectionHeaderBorder}">
+            <DockPanel>
+                <dx:SimpleButton DockPanel.Dock="Right"
+                                 Width="18" Height="18" Padding="0"
+                                 Glyph="{dx:SvgImageSource Uri='/Assets/Icons/find.svg'}"
+                                 GlyphWidth="14" GlyphHeight="14"
+                                 ToolTip="{loc:Translate 查找设备}"
+                                 Command="{Binding ToggleDeviceSearchCommand}"/>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="{loc:Translate 连接设备}" Style="{StaticResource SectionHeaderText}"/>
+                    <TextBlock Text="{Binding Devices.Count, StringFormat='({0})'}" Style="{StaticResource SectionCountText}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Row="9">
+            <DockPanel>
+                <Border DockPanel.Dock="Top"
+                        Margin="4,2,4,2"
+                        Visibility="{Binding DeviceSearchOpen, Converter={StaticResource BoolToVis}}">
+                    <TextBox x:Name="DeviceSearchBox"
+                             Height="24"
+                             FontSize="11"
+                             VerticalContentAlignment="Center"
+                             Text="{Binding DeviceSearchText, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="{loc:Translate 输入设备 ID 查找，Enter 选中第一台，Esc 关闭}"
+                             IsVisibleChanged="DeviceSearchBox_IsVisibleChanged"
+                             PreviewKeyDown="DeviceSearchBox_PreviewKeyDown">
+                        <TextBox.InputBindings>
+                            <KeyBinding Key="Return" Command="{Binding SelectFirstDeviceCommand}"/>
+                        </TextBox.InputBindings>
+                    </TextBox>
+                </Border>
+
+                <Grid>
+                    <ListBox ItemsSource="{Binding DevicesView}"
+                             SelectedItem="{Binding SelectedDevice, Mode=TwoWay}"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             SelectionMode="Single"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ItemContainerStyle="{StaticResource DeviceListItemStyle}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right"
+                                               Text="{Binding LastSeenText}"
+                                               FontSize="10"
+                                               Foreground="White"
+                                               Opacity="0.85"
+                                               Margin="4,0,0,0"/>
+                                    <TextBlock Text="{Binding DeviceId}"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="White"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock Text="{loc:Translate 暂无设备}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyTextStyle}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Devices.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
+        </Grid>
+    </Grid>
 </UserControl>

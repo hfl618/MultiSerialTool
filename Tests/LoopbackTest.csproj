@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>LoopbackTest</AssemblyName>
+    <MainBinDir Condition="'$(MainBinDir)' == ''">..\bin\Debug\net9.0-windows</MainBinDir>
   </PropertyGroup>
 
   <!--
@@ -38,7 +39,7 @@
 
   <ItemGroup>
     <Reference Include="MultiSerialTool-hfl">
-      <HintPath>..\bin\Debug\net9.0-windows\MultiSerialTool-hfl.dll</HintPath>
+      <HintPath>$(MainBinDir)\MultiSerialTool-hfl.dll</HintPath>
     </Reference>
   </ItemGroup>
 

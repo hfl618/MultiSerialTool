@@ -1,5 +1,24 @@
 [
   {
+    "version": "1.1.4",
+    "date": "2026-12-23",
+    "notes": [
+      "Chart parsing is now isolated per port: each port keeps its own chart rule text, hidden tabs and chart data, and switching the data source restores that port's own rule and history, so multiple ports in use no longer interfere with each other; the legacy global chart rule is kept as a migration fallback",
+      "The chart crosshair now shows one shared label box for all series, with a single time header at a time instead of several label groups for the same moment",
+      "When the paste box already contains rule text (with {placeholders}), clicking Auto Detect now parses the rule directly instead of showing a false 'nothing recognized' message",
+      "The serial page gains whole-frame Modbus RTU send and receive: when enabled, the send box goes out as one HEX frame with no line ending appended; Auto CRC16 either appends the computed checksum (low byte first) or, when unchecked, sends a complete frame with your own checksum verbatim; received frames are split whole by the length implied by the function code, so 0A/0D data bytes no longer break a frame, and a failed CRC only logs a warning",
+      "Fixed the find dialog's filter syntax hint showing Chinese in the English UI: the locale key did not match the dialog text and fell back to the source string; the key is now aligned",
+      "The MQTT page is now fully wired in: MQTT is added to the protocol selector and connects to a real broker with automatic reconnect after a drop; servers can be created, edited and deleted and are saved locally with the password encrypted for the current Windows user; topic filters are validated and subscribed with + / # wildcards; connected devices are auto-discovered or imported and can be searched by device ID, name or downlink topic; the log on the right filters by server, topic or device with find highlighting",
+      "MQTT sending and quick commands: the send area supports an editable topic, QoS, HEX payload and retain flag; quick commands in the left side pane of the log tab are saved per server and device in the rule file and support add, edit, delete, disable, reorder and send, periodic polling, and reply-topic checks showing waiting, pass, fail or timeout; polling stops automatically when switching device, disconnecting or deleting the command",
+      "The MQTT Rules tab shows the default topic rules and file rules of the current device (real-time export saved independently as CSV / TXT / HEX / JSON) and adds a Chart Parsing Rules list with an editor for topic matching, field parsing rules and payload filter conditions saved to the device rule file",
+      "MQTT chart parsing rules are stored in the charts section of the device rule file: direct parsing reads JSON by path (including array indexes) or a text regex; hex offset parsing reads by offset, length, data type (including u64/i64 and floats), byte order, bit mask, scale and unit; payload filters support bytes comparison at an offset (?? wildcard) and sum8 additive checksum, and frames with a mismatched topic, checksum or missing fields produce no points; binary payloads keep their raw bytes and display as HEX in the log",
+      "MQTT chart HEX frame paste templates: a section header such as -----chartN n=\"name\" topic=... endian=le/be and a template such as D60B{LED Energy:%8h:0.1:Wh}{Battery Energy:%8h:0.1:Wh}{Checksum:sum8} are supported; literal HEX bytes become filter conditions (?? wildcard) and field offsets are derived automatically; placeholders accept {name:type[:scale[:unit]]}, le/be suffixes, %2h/%4h/%8h/%16h and sum8 checksum; parsing saves the rules to the device rule file and redraws immediately while the paste box keeps the original template; legends, record columns and CSV headers include the unit (e.g. 40.2 Wh)",
+      "MQTT chart help: a question-mark button on the chart toolbar opens the built-in help window, and Docs adds the MQTT chart guide covering template syntax, rule editing, chart operations and troubleshooting",
+      "Protocol workspaces stay alive: switching between Serial, MQTT and TCP only toggles visibility instead of recreating views and ViewModels, keeping connections, logs, charts and scroll positions; any open find dialog closes when switching protocol or opening Settings/Log",
+      "Real-time export and serial receive stability: real-time export now writes sequentially on a background queue thread without blocking the UI or serial receive; exit, process termination and unhandled exceptions flush the queue and close files; serial receive callbacks are posted asynchronously to the UI thread so a brief UI stall no longer overflows the driver buffer and drops bytes"
+    ]
+  },
+  {
     "version": "1.1.3",
     "date": "2026-12-17",
     "notes": [

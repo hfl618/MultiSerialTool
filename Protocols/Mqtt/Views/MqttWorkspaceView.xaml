@@ -1,0 +1,288 @@
+<UserControl x:Class="MultiSerialTool.Protocols.Mqtt.MqttWorkspaceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:dx="http://schemas.devexpress.com/winfx/2008/xaml/core"
+             xmlns:find="clr-namespace:MultiSerialTool.Shared.Find"
+             xmlns:local="clr-namespace:MultiSerialTool.Protocols.Mqtt"
+             xmlns:serial="clr-namespace:MultiSerialTool.Protocols.Serial"
+             xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
+             mc:Ignorable="d"
+             d:DesignHeight="450" d:DesignWidth="800">
+    <UserControl.Resources>
+        <serial:PaneWidthConverter x:Key="PaneWidth"/>
+    </UserControl.Resources>
+    <dx:DXTabControl>
+        <dx:DXTabControl.View>
+            <dx:TabControlScrollView HeaderLocation="Right"/>
+        </dx:DXTabControl.View>
+
+        <!-- 日志：与串口一致的布局（左侧可折叠快捷命令侧边栏 + 底部状态栏 + 发送区 + 日志列表） -->
+        <dx:DXTabItem Header="{loc:Translate 日志}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition>
+                        <ColumnDefinition.Width>
+                            <MultiBinding Converter="{StaticResource PaneWidth}">
+                                <Binding Path="SidePaneOpen"/>
+                                <Binding Path="SidePaneWidth"/>
+                            </MultiBinding>
+                        </ColumnDefinition.Width>
+                    </ColumnDefinition>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- 左侧快捷命令侧边栏：收合态仅留 24px 把手 -->
+                <local:MqttSidePaneView Grid.Column="0"/>
+
+            <DockPanel Grid.Column="1">
+                <!-- 底部状态栏 -->
+                <Border DockPanel.Dock="Bottom"
+                        Background="#EFEFEF"
+                        BorderThickness="0,1,0,0"
+                        Padding="8,4">
+                    <DockPanel>
+                        <dx:SimpleButton DockPanel.Dock="Right"
+                                x:Name="BtnFind"
+                                Margin="8,0,0,0"
+                                ToolTip="{loc:Translate 查找}"
+                                Glyph="{dx:SvgImageSource Uri='/Assets/Icons/find.svg'}"
+                                GlyphWidth="18" GlyphHeight="18"
+                                Click="BtnFind_Click"/>
+                        <Button DockPanel.Dock="Right"
+                                Content="{loc:Translate 全部消息}"
+                                Command="{Binding ShowAllCommand}"
+                                Padding="8,1"
+                                Margin="8,0,0,0"
+                                ToolTip="{loc:Translate 清除主题/设备选择，显示当前服务器的全部消息}"/>
+                        <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CopyHint"
+                                   VerticalAlignment="Center"
+                                   Margin="12,0,0,0"
+                                   Foreground="#2E7D32"
+                                   FontWeight="SemiBold"/>
+                        <CheckBox DockPanel.Dock="Right"
+                                  Content="{loc:Translate HEX 显示}"
+                                  VerticalAlignment="Center"
+                                  Margin="8,0,0,0"
+                                  IsChecked="{Binding IsHexDisplay}"
+                                  ToolTip="{loc:Translate 勾选后日志载荷按 HEX 显示，复制同样跟随当前视图}"/>
+                        <TextBlock Text="{Binding SendError}"
+                                   Foreground="#C62828"
+                                   Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                </Border>
+
+                <!-- 发送区：第一行主题 + 发送选项，第二行载荷 + 发送按钮 -->
+                <Grid DockPanel.Dock="Bottom" Margin="8,6,8,6">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0"
+                               Text="{loc:Translate 主题}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,6,0"/>
+                    <ComboBox Grid.Row="0" Grid.Column="1"
+                              Height="26"
+                              MaxWidth="360"
+                              HorizontalAlignment="Stretch"
+                              IsEditable="True"
+                              VerticalContentAlignment="Center"
+                              ItemsSource="{Binding DeviceTopicOptions}"
+                              Text="{Binding SendTopic, UpdateSourceTrigger=PropertyChanged}"
+                              ToolTip="{loc:Translate 选择设备主题，列表中没有可直接手动输入}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Display}"/>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <StackPanel Grid.Row="0" Grid.Column="2"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="8,0,0,0">
+                        <ComboBox Width="46" Height="24"
+                                  ItemsSource="{Binding QosOptions}"
+                                  SelectedItem="{Binding SendQos, Mode=TwoWay}"
+                                  ToolTip="{loc:Translate 发送 QoS}"/>
+                        <CheckBox Content="HEX" VerticalAlignment="Center" Margin="8,0,0,0"
+                                  IsChecked="{Binding SendHex, Mode=TwoWay}"
+                                  ToolTip="{loc:Translate 发送载荷按 HEX 解析}"/>
+                        <CheckBox Content="{loc:Translate 保留}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                  IsChecked="{Binding SendRetain, Mode=TwoWay}"
+                                  ToolTip="{loc:Translate 设置 Retain 标志}"/>
+                    </StackPanel>
+
+                    <TextBox Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                             Height="52"
+                             Margin="0,4,0,0"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             VerticalScrollBarVisibility="Auto"
+                             Text="{Binding SendPayload, UpdateSourceTrigger=PropertyChanged}"/>
+                    <dx:SimpleButton Grid.Row="1" Grid.Column="2"
+                                     Width="38"
+                                     Margin="8,4,0,0"
+                                     VerticalAlignment="Stretch"
+                                     ToolTip="{loc:Translate 发送}"
+                                     Glyph="{dx:SvgImageSource Uri='/Assets/Icons/send.svg'}"
+                                     GlyphWidth="16" GlyphHeight="16"
+                                     Command="{Binding SendCommand}"/>
+                </Grid>
+
+                <!-- 日志列表：只显示当前选择范围的消息 -->
+                <ListBox x:Name="LogList"
+                         ItemsSource="{Binding LogEntries}"
+                         Background="#E8E8E8"
+                         BorderBrush="#CCCCCC"
+                         BorderThickness="1"
+                         FontSize="13"
+                         FontFamily="Consolas"
+                         SelectionMode="Extended"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         PreviewKeyDown="LogList_PreviewKeyDown"
+                         PreviewMouseRightButtonDown="LogList_PreviewMouseRightButtonDown"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <ListBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="{loc:Translate 复制选中}" Click="CopySelected_Click"/>
+                            <MenuItem Header="{loc:Translate 复制全部}" Click="CopyAll_Click"/>
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Margin" Value="0"/>
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="Bd" Padding="6,1"
+                                                Background="Transparent"
+                                                SnapsToDevicePixels="True">
+                                            <ContentPresenter/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="#FFF0F7FF"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Bd" Property="Background" Value="#FFD3E9FD"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding TimeText}"
+                                           Foreground="#888888"
+                                           Width="88"/>
+                                <TextBlock Text="{Binding Prefix}"
+                                           FontWeight="SemiBold"
+                                           Width="24">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{Binding DataContext.TxColor, RelativeSource={RelativeSource AncestorType=ListBox}}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsTx}" Value="False">
+                                                    <Setter Property="Foreground" Value="{Binding DataContext.RxColor, RelativeSource={RelativeSource AncestorType=ListBox}}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <find:HighlightTextBlock SourceText="{Binding DeviceDisplay}"
+                                           Query="{Binding DataContext.FindHighlightQuery, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           Mode="{Binding DataContext.FindHighlightMode, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           MatchCase="{Binding DataContext.FindHighlightMatchCase, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           Foreground="#555555"
+                                           Width="72"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <find:HighlightTextBlock SourceText="{Binding Topic}"
+                                           Query="{Binding DataContext.FindHighlightQuery, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           Mode="{Binding DataContext.FindHighlightMode, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           MatchCase="{Binding DataContext.FindHighlightMatchCase, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           Foreground="#6A1B9A"
+                                           Width="160"
+                                           Margin="0,0,6,0"
+                                           TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="{Binding FlagText}"
+                                           Foreground="#888888"
+                                           FontSize="11"
+                                           Width="68"
+                                           VerticalAlignment="Center"/>
+                                <!-- HEX 视图：开启 HEX 显示且存在原始字节时显示 -->
+                                <find:HighlightTextBlock SourceText="{Binding HexText}"
+                                           Query="{Binding DataContext.FindHighlightQuery, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           Mode="{Binding DataContext.FindHighlightMode, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           MatchCase="{Binding DataContext.FindHighlightMatchCase, RelativeSource={RelativeSource AncestorType=ListBox}}">
+                                    <find:HighlightTextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                            <Setter Property="Foreground" Value="#222222"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding DataContext.IsHexDisplay, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="False">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding HexText}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </find:HighlightTextBlock.Style>
+                                </find:HighlightTextBlock>
+                                <!-- 文本视图：HEX 关闭或无原始字节时显示 -->
+                                <find:HighlightTextBlock SourceText="{Binding Payload}"
+                                           Query="{Binding DataContext.FindHighlightQuery, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           Mode="{Binding DataContext.FindHighlightMode, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                           MatchCase="{Binding DataContext.FindHighlightMatchCase, RelativeSource={RelativeSource AncestorType=ListBox}}">
+                                    <find:HighlightTextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Setter Property="Foreground" Value="#222222"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding DataContext.IsHexDisplay, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding HexText}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </find:HighlightTextBlock.Style>
+                                </find:HighlightTextBlock>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+            </Grid>
+        </dx:DXTabItem>
+
+        <!-- 规则：默认主题规则与文件规则（快捷命令在日志页左侧快捷面板） -->
+        <dx:DXTabItem Header="{loc:Translate 规则}">
+            <local:MqttRuleView DataContext="{Binding Rules}"/>
+        </dx:DXTabItem>
+
+        <!-- 图表：界面与解析逻辑与串口 ChartView 一致，数据源换成 MQTT 设备 -->
+        <dx:DXTabItem Header="{loc:Translate 图表}">
+            <local:MqttChartView/>
+        </dx:DXTabItem>
+    </dx:DXTabControl>
+</UserControl>

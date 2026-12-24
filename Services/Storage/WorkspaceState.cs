@@ -17,6 +17,15 @@ public class WorkspaceState
     /// <summary>HEX 显示开关</summary>
     public bool IsHexDisplay { get; set; } = true;
 
+    /// <summary>MQTT 日志 HEX 显示开关</summary>
+    public bool MqttIsHexDisplay { get; set; }
+
+    /// <summary>Modbus RTU 模式开关：整帧收发，不追加行尾</summary>
+    public bool IsModbusRtu { get; set; }
+
+    /// <summary>Modbus RTU 发送时自动追加 CRC16（取消则按输入字节原样发送）</summary>
+    public bool AutoCrc16 { get; set; } = true;
+
     /// <summary>发送框追加的行尾：None / LF / CR / CRLF</summary>
     public NewLineOption NewLineOption { get; set; } = MultiSerialTool.Protocols.Serial.NewLineOption.CRLF;
 

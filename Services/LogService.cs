@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Text.RegularExpressions;
 using System.Windows;
+using MultiSerialTool.Shared;
 using NLog;
 
 namespace MultiSerialTool.Services;
@@ -13,7 +14,7 @@ namespace MultiSerialTool.Services;
 /// === 日志系统使用说明 ===
 ///
 /// 1. 存储机制
-///    - 内存：Entries 集合供 LOG 页面实时绑定，条数不设上限（在本进程内累积）；
+///    - 内存：Entries 集合供 LOG 页面实时绑定，保留最近 MaxEntries 条（超出丢弃最旧）；
 ///      历史内容按天分文件，由 GetLogFiles/ReadPage 分页读取，不整文件灌进内存。
 ///    - 文件：%LocalAppData%\MultiSerialTool\Logs\log_yyyyMMdd.txt
 ///      （C:\Users\&lt;用户&gt;\AppData\Local\MultiSerialTool\Logs），按天一个文件；
@@ -65,6 +66,9 @@ public class LogService
     /// <summary>启动回填条数：只把当天文件末尾这么多条读回内存，更早的走历史分页</summary>
     private const int StartupBackfill = 20000;
 
+    /// <summary>内存日志集合上限，超出后丢弃最旧条目；完整日志始终在按天滚动文件中</summary>
+    public const int MaxEntries = 50000;
+
     /// <summary>当前日志文件目录，可通过 SetLogDirectory 切换</summary>
     public string LogDirectory { get; private set; } = string.Empty;
 
@@ -74,8 +78,9 @@ public class LogService
     /// <summary>低于该级别的日志不记录</summary>
     public LogLevel MinLevel { get; set; } = LogLevel.Debug;
 
-    /// <summary>UI 绑定用的内存日志集合</summary>
-    public ObservableCollection<DebugLogEntry> Entries { get; } = new();
+    /// <summary>UI 绑定用的内存日志集合（保留最近 MaxEntries 条）</summary>
+    public ObservableCollection<DebugLogEntry> Entries { get; } =
+        new BoundedObservableCollection<DebugLogEntry>(MaxEntries);
 
     private LogService()
     {
@@ -471,7 +476,7 @@ public class LogService
         logger.Log(ev);
     }
 
-    /// <summary>把条目送进 UI 集合。条数不设上限：量大时按天分文件，由历史分页承担。</summary>
+    /// <summary>把条目送进 UI 集合。内存只保留最近 MaxEntries 条，更早内容按天分文件由历史分页承担。</summary>
     private void DispatchToUi(DebugLogEntry entry)
         => DispatchToUi(() => Entries.Add(entry));
 

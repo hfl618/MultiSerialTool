@@ -9,11 +9,17 @@ public class AppConfig
     /// <summary>用户自定义日志目录；为空时使用默认的 %LocalAppData%\MultiSerialTool\Logs</summary>
     public string? LogDirectory { get; set; }
 
-    /// <summary>上次保存的图表规则文本（粘贴框内容）；为空时不自动重建图表</summary>
+    /// <summary>上次保存的图表规则文本（粘贴框内容，旧版全局字段，仅作迁移兜底）</summary>
     public string? ChartRuleText { get; set; }
 
-    /// <summary>已隐藏的图表页签名：只影响显示与导出，不停止解析和记录</summary>
+    /// <summary>按端口保存的图表解析规则文本（键为端口名，如 COM3）</summary>
+    public System.Collections.Generic.Dictionary<string, string> ChartRulesByPort { get; set; } = new();
+
+    /// <summary>已隐藏的图表页签名：只影响显示与导出，不停止解析和记录（旧版全局字段，仅作迁移兜底）</summary>
     public System.Collections.Generic.List<string> HiddenChartTabs { get; set; } = new();
+
+    /// <summary>按端口保存的隐藏图表页签名</summary>
+    public System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<string>> HiddenChartTabsByPort { get; set; } = new();
 
     /// <summary>
     /// 串口消息组包的空闲间隔（毫秒）：间隔小于该值的连续数据视为同一条消息合并，

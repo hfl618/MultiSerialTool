@@ -20,21 +20,7 @@
         Background="#F5F5F5" Foreground="#222222">
 
     <Window.Resources>
-        <!-- 协议 VM → 协议 View（左侧设备区） -->
-        <DataTemplate DataType="{x:Type serial:SerialViewModel}">
-            <serial:SerialPortView/>
-        </DataTemplate>
-        <DataTemplate DataType="{x:Type tcp:TcpViewModel}">
-            <tcp:TcpView/>
-        </DataTemplate>
-        <DataTemplate DataType="{x:Type mqtt:MqttViewModel}">
-            <mqtt:MqttView/>
-        </DataTemplate>
-
         <!-- 右侧顶层页面映射 -->
-        <DataTemplate DataType="{x:Type serial:SerialWorkspaceViewModel}">
-            <serial:SerialWorkspaceView/>
-        </DataTemplate>
         <DataTemplate DataType="{x:Type vm:SettingsViewModel}">
             <views:SettingsView/>
         </DataTemplate>
@@ -44,6 +30,8 @@
 
         <!-- 动态绑定字符串的翻译转换器 -->
         <loc:LocConverter x:Key="LocConverter"/>
+        <views:ProtocolVisibilityConverter x:Key="ProtocolVisibility"/>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
     </Window.Resources>
 
     <Window.DataContext>
@@ -117,8 +105,21 @@
                         </ComboBox>
                     </StackPanel>
 
-                    <!-- 设备列表：由 CurrentViewModel 决定 -->
-                    <ContentControl Content="{Binding CurrentViewModel}"/>
+                    <!-- 设备列表：各协议视图常驻，仅切换显隐，保留列表与连接状态 -->
+                    <Grid>
+                        <Grid DataContext="{Binding SerialViewModel}"
+                              Visibility="{Binding DataContext.CurrentProtocol, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource ProtocolVisibility}, ConverterParameter=串口|仪器}">
+                            <serial:SerialPortView/>
+                        </Grid>
+                        <Grid DataContext="{Binding MqttViewModel}"
+                              Visibility="{Binding DataContext.CurrentProtocol, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource ProtocolVisibility}, ConverterParameter=MQTT}">
+                            <mqtt:MqttView/>
+                        </Grid>
+                        <Grid DataContext="{Binding TcpViewModel}"
+                              Visibility="{Binding DataContext.CurrentProtocol, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource ProtocolVisibility}, ConverterParameter=TCP}">
+                            <tcp:TcpView/>
+                        </Grid>
+                    </Grid>
                 </DockPanel>
             </Border>
 
@@ -127,7 +128,19 @@
 
             <!-- 右侧内容区：协议工作区/设置页 -->
             <Border Grid.Column="2" CornerRadius="4" Margin="6,0,0,0">
-                <ContentControl Content="{Binding RightContent}"/>
+                <!-- 协议工作区常驻：切换协议只改显隐，不销毁视图，也不重载日志/图表 -->
+                <Grid x:Name="RightContentHost">
+                    <Grid DataContext="{Binding SerialWorkspace}"
+                          Visibility="{Binding DataContext.CurrentProtocol, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource ProtocolVisibility}, ConverterParameter=串口|仪器}">
+                        <serial:SerialWorkspaceView/>
+                    </Grid>
+                    <Grid DataContext="{Binding MqttWorkspace}"
+                          Visibility="{Binding DataContext.CurrentProtocol, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource ProtocolVisibility}, ConverterParameter=MQTT}">
+                        <mqtt:MqttWorkspaceView/>
+                    </Grid>
+                    <ContentControl Content="{Binding OverlayContent}"
+                                    Visibility="{Binding HasOverlay, Converter={StaticResource BoolToVis}}"/>
+                </Grid>
             </Border>
         </Grid>
     </dxb:BarManager>

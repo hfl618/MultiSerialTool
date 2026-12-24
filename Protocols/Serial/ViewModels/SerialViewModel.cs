@@ -115,6 +115,7 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         RefreshCommand = new RelayCommand(() => _ = RefreshPortsAsync());
 
         _workspace.TxSubmitted += OnTxSubmitted;
+        _workspace.ModbusRtuModeChanged += OnModbusRtuModeChanged;
         _workspace.ReplayTxRequested += OnReplayTxRequested;
         _workspace.ReplayRxRequested += OnReplayRxRequested;
         _workspace.FieldRequested += OnFieldRequested;
@@ -344,33 +345,6 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     }
 
     /// <summary>
-    /// 协议页切回串口时调用（仅由协议下拉切换路由到串口页时触发）：先刷新端口列表，
-    /// 再对所有在线但未连接/连接失败的端口静默发起连接；已连接/连接中的设备保留不动，
-    /// 不主动断开。应用启动与设置/LOG 覆盖层返回不经过此入口，因此不在这里补连。
-    /// </summary>
-    public void OnPageActivated() => _ = ActivatePageAsync();
-
-    private async Task ActivatePageAsync()
-    {
-        try
-        {
-            await RefreshPortsAsync();
-
-            foreach (var device in Devices.ToList())
-            {
-                if (device.State is DeviceState.Connected or DeviceState.Connecting)
-                    continue;
-
-                StartConnect(device, silent: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            LogService.Current.Error("Serial", $"串口页激活失败：{ex.Message}");
-        }
-    }
-
-    /// <summary>
     /// 建立真实连接：后台线程执行自动波特率探测与打开，避免阻塞 UI。
     /// 版本令牌保证过期的异步结果被丢弃。
     /// </summary>
@@ -390,7 +364,10 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         RemoveEngine(device.Name);
 
         var config = AppConfig.Load();
-        var framer = new StreamFramer(config.MessageIdleGapMs);
+        var framer = new StreamFramer(config.MessageIdleGapMs)
+        {
+            ModbusRtuMode = _workspace.IsModbusRtu
+        };
         framer.UnitCompleted += (msgTime, bytes, kind)
             => OnUnitCompleted(device, version, msgTime, bytes, kind);
         _frasers[device.Name] = framer;
@@ -410,8 +387,13 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         _activePort = device.Name;
         _workspace.BindFieldRows(engine.FieldRows);
 
-        // 原始字节先喂成帧器拆成独立单元，再交归组器聚合后解析
-        connection.ChunkReceived += chunk => framer.Append(chunk.Time, chunk.Bytes);
+        // 原始字节先喂成帧器拆成独立单元，再交归组器聚合后解析；
+        // 异步投递下断连/重连后仍可能有旧连接的数据块到达，用版本号丢弃过期数据
+        connection.ChunkReceived += chunk =>
+        {
+            if (version == device.ConnectVersion)
+                framer.Append(chunk.Time, chunk.Bytes);
+        };
         connection.Faulted += ex => OnConnectionFaulted(device, version, ex);
 
         try
@@ -566,6 +548,13 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
 
         // 实时落盘：按该设备文件规则边收边存（未启用时写入器内部直接返回）
         RealtimeFileRecorder.Current.Write(device, isTx: false, time, part.Hex, part.Text);
+
+        // Modbus RTU 模式下校验应答 CRC，失败仅告警，不影响后续收发
+        if (kind == RxUnitKind.Binary
+            && _frasers.TryGetValue(device.Name, out var framer)
+            && framer.ModbusRtuMode
+            && !ModbusRtu.IsValidCrc(bytes))
+            LogService.Current.Warn("Serial", $"{device.Name} Modbus RTU 应答 CRC 校验失败：{part.Hex}");
         TestSessionService.Current.Record(device, isTx: false, time, part.Hex, part.Text);
 
         if (_groupers.TryGetValue(device.Name, out var grouper))
@@ -870,6 +859,13 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
             framer.Dispose();
         if (_groupers.Remove(portName, out var grouper))
             grouper.Dispose();
+    }
+
+    /// <summary>Modbus RTU 模式切换：同步到所有已建连接的成帧器</summary>
+    private void OnModbusRtuModeChanged(bool enabled)
+    {
+        foreach (var framer in _frasers.Values)
+            framer.ModbusRtuMode = enabled;
     }
 
     /// <summary>

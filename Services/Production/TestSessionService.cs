@@ -48,6 +48,12 @@ public sealed class TestResultEventArgs
 /// </summary>
 public sealed class TestSessionService
 {
+    /// <summary>单个会话保留的最大收发条数，超出丢弃最旧；完整原始记录由实时导出文件承担</summary>
+    private const int MaxSessionEntries = 20000;
+
+    /// <summary>批量裁剪步长，避免每条新增都移动整个列表</summary>
+    private const int TrimBatch = 2000;
+
     private sealed class Session
     {
         public required string SessionId { get; init; }
@@ -58,7 +64,8 @@ public sealed class TestSessionService
 
         public required DateTime StartTime { get; init; }
 
-        public ObservableCollection<TestSessionLogEntry> TestEntries { get; } = new();
+        public ObservableCollection<TestSessionLogEntry> TestEntries { get; } =
+            new BoundedObservableCollection<TestSessionLogEntry>(MaxSessionEntries);
 
         public List<TestSessionLogEntry> AllEntries { get; } = new();
 
@@ -141,6 +148,14 @@ public sealed class TestSessionService
         lock (session.Sync)
         {
             session.AllEntries.Add(entry);
+            if (session.AllEntries.Count > MaxSessionEntries)
+            {
+                int remove = Math.Min(
+                    session.AllEntries.Count - MaxSessionEntries + TrimBatch,
+                    session.AllEntries.Count);
+                session.AllEntries.RemoveRange(0, remove);
+            }
+
             if (entry.TestRelated)
                 Dispatch(() => session.TestEntries.Add(entry));
         }

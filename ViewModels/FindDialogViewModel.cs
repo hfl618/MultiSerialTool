@@ -21,6 +21,7 @@ public sealed class FindDialogViewModel : ViewModelBase
 
     private readonly List<object?> _matches = new();
     private readonly System.Windows.Threading.DispatcherTimer _rebuildTimer;
+    private readonly System.Windows.Threading.DispatcherTimer _refreshTimer;
     private int _currentIndex = -1;
     private string _keyword = string.Empty;
     private string _selectedModeKey = "包含";
@@ -133,6 +134,25 @@ public sealed class FindDialogViewModel : ViewModelBase
             Interval = TimeSpan.FromMilliseconds(180)
         };
         _rebuildTimer.Tick += OnRebuildTimerTick;
+
+        // 日志高频新增时合并刷新请求，避免每来一条就全量扫描匹配
+        _refreshTimer = new System.Windows.Threading.DispatcherTimer(
+            System.Windows.Threading.DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(250)
+        };
+        _refreshTimer.Tick += (_, _) =>
+        {
+            _refreshTimer.Stop();
+            Refresh();
+        };
+    }
+
+    /// <summary>数据源有新条目时延迟刷新，连续新增只扫描最后一次</summary>
+    public void ScheduleRefresh()
+    {
+        _refreshTimer.Stop();
+        _refreshTimer.Start();
     }
 
     private void OnRebuildTimerTick(object? sender, EventArgs e)
@@ -165,6 +185,7 @@ public sealed class FindDialogViewModel : ViewModelBase
     /// </summary>
     public void Refresh()
     {
+        _refreshTimer.Stop();
         object? current = _currentIndex >= 0 && _currentIndex < _matches.Count
             ? _matches[_currentIndex]
             : null;

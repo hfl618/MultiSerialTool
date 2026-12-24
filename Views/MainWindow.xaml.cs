@@ -45,6 +45,10 @@ public partial class MainWindow : Window
         // 立即刷新一次，避免启动后 1 秒内仍显示占位文本
         UpdateClock();
 
+        // 协议/覆盖层切换时关闭查找弹窗：视图常驻后不再触发 Unloaded
+        if (DataContext is MainViewModel mainViewModel)
+            mainViewModel.PropertyChanged += OnMainViewModelPropertyChanged;
+
         _clockTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromSeconds(1)
@@ -55,18 +59,63 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _clockTimer.Stop();
+            if (DataContext is MainViewModel mainViewModel)
+                mainViewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
             // 释放常驻协议页的热插拔监听等资源
             if (DataContext is IDisposable disposable)
                 disposable.Dispose();
         };
     }
 
-    /// <summary>Esc：在设置/日志覆盖层时返回设备区；主界面本身不关闭</summary>
+    private void OnMainViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(MainViewModel.CurrentProtocol) or nameof(MainViewModel.HasOverlay)))
+            return;
+
+        CloseAllFindDialogs();
+    }
+
+    /// <summary>关闭各协议工作区仍打开的查找弹窗（切换协议或打开覆盖层时）</summary>
+    private void CloseAllFindDialogs()
+    {
+        foreach (var host in FindDescendants<MultiSerialTool.Shared.Find.IFindHost>(RightContentHost))
+            host.CloseFind();
+    }
+
+    /// <summary>沿可视化树查找指定类型的全部后代节点</summary>
+    private static IEnumerable<T> FindDescendants<T>(System.Windows.DependencyObject? node) where T : class
+    {
+        if (node is null)
+            yield break;
+
+        if (node is T match)
+            yield return match;
+
+        int count = VisualTreeHelper.GetChildrenCount(node);
+        for (int i = 0; i < count; i++)
+        {
+            foreach (var found in FindDescendants<T>(VisualTreeHelper.GetChild(node, i)))
+                yield return found;
+        }
+    }
+
+    /// <summary>Esc：在设置/日志覆盖层时返回设备区；Ctrl+F：按当前页面打开查找</summary>
     protected override void OnPreviewKeyDown(System.Windows.Input.KeyEventArgs e)
     {
         base.OnPreviewKeyDown(e);
 
-        if (e.Handled || e.Key != Key.Escape)
+        if (e.Handled)
+            return;
+
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control
+            && DataContext is MainViewModel { HasOverlay: false })
+        {
+            if (TryOpenFindForCurrentPage())
+                e.Handled = true;
+            return;
+        }
+
+        if (e.Key != Key.Escape)
             return;
 
         if (DataContext is MainViewModel { HasOverlay: true } main)
@@ -74,6 +123,37 @@ public partial class MainWindow : Window
             main.ShowWorkspaceCommand.Execute(null);
             e.Handled = true;
         }
+    }
+
+    /// <summary>把 Ctrl+F 交给当前协议工作区（串口/MQTT 各自查找自己的日志）</summary>
+    private bool TryOpenFindForCurrentPage()
+    {
+        var host = FindDescendant<MultiSerialTool.Shared.Find.IFindHost>(RightContentHost);
+        if (host is null)
+            return false;
+
+        host.OpenFind();
+        return true;
+    }
+
+    /// <summary>沿可视化树查找指定类型的后代节点</summary>
+    private static T? FindDescendant<T>(System.Windows.DependencyObject? node) where T : class
+    {
+        if (node is null)
+            return null;
+
+        if (node is T match && node is UIElement { IsVisible: true })
+            return match;
+
+        int count = VisualTreeHelper.GetChildrenCount(node);
+        for (int i = 0; i < count; i++)
+        {
+            var found = FindDescendant<T>(VisualTreeHelper.GetChild(node, i));
+            if (found is not null)
+                return found;
+        }
+
+        return null;
     }
 
     /// <summary>
