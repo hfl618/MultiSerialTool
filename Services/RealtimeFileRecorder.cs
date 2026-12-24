@@ -48,8 +48,21 @@ public sealed class RealtimeFileRecorder
             return;
 
         string key = DeviceKeyProvider.GetKey(device);
-        string name = device.Name;
-        Enqueue(new WriteCommand(key, name, isTx, time, hex ?? string.Empty, text ?? string.Empty));
+        Write(key, device.Name, key, string.Empty, isTx, time, hex, text);
+    }
+
+    /// <summary>
+    /// 按显式设备标识记录一条收发消息（串口之外的协议如 MQTT 使用）。
+    /// key 为文件规则存储键；deviceToken 展开文件名 {device} 占位符。
+    /// </summary>
+    public void Write(string key, string portName, string deviceToken, string model,
+                      bool isTx, DateTime time, string hex, string text)
+    {
+        if (string.IsNullOrEmpty(key))
+            return;
+
+        Enqueue(new WriteCommand(key, portName ?? string.Empty, deviceToken ?? string.Empty,
+            model ?? string.Empty, isTx, time, hex ?? string.Empty, text ?? string.Empty));
     }
 
     private void Enqueue(Command command)
@@ -118,7 +131,7 @@ public sealed class RealtimeFileRecorder
                               .Replace('-', ' ');
             string effectiveText = cmd.Text;
 
-            string path = BuildPath(rule, cmd.DeviceName, cmd.Key, state.StampFor(cmd.Time));
+            string path = BuildPath(rule, cmd.PortName, cmd.DeviceToken, cmd.Model, state.StampFor(cmd.Time));
             if (state.Writer is null || !string.Equals(state.Path, path, StringComparison.OrdinalIgnoreCase))
             {
                 state.Close();
@@ -131,7 +144,7 @@ public sealed class RealtimeFileRecorder
             if (state.Record is null)
             {
                 state.StartOffset = state.Writer!.BaseStream.Length;
-                state.Record = ExportHistoryStore.Begin(cmd.Key, cmd.DeviceName, path);
+                state.Record = ExportHistoryStore.Begin(cmd.Key, cmd.PortName, path);
             }
 
             AppendLine(state, rule.Format, cmd.Time, dir, effectiveHex, effectiveText);
@@ -217,16 +230,17 @@ public sealed class RealtimeFileRecorder
     }
 
     /// <summary>计算完整文件路径（应用占位符并清洗文件名）</summary>
-    private static string BuildPath(FileExportRule rule, string deviceName,
-                                    string deviceKey, DateTime stamp)
+    private static string BuildPath(FileExportRule rule, string portName,
+                                    string deviceToken, string model, DateTime stamp)
     {
         string template = string.IsNullOrWhiteSpace(rule.FileName)
             ? "{port}_{date}"
             : rule.FileName.Trim();
 
         string name = template
-            .Replace("{port}", deviceName)
-            .Replace("{device}", deviceKey)
+            .Replace("{port}", portName)
+            .Replace("{device}", deviceToken)
+            .Replace("{model}", model)
             .Replace("{datetime}", stamp.ToString("yyyyMMdd_HHmmss"))
             .Replace("{date}", stamp.ToString("yyyyMMdd"))
             .Replace("{time}", stamp.ToString("HHmmss"));
@@ -277,7 +291,8 @@ public sealed class RealtimeFileRecorder
     private abstract record Command;
 
     private sealed record WriteCommand(
-        string Key, string DeviceName, bool IsTx, DateTime Time, string Hex, string Text) : Command;
+        string Key, string PortName, string DeviceToken, string Model,
+        bool IsTx, DateTime Time, string Hex, string Text) : Command;
 
     private sealed record RuleChangedCommand(string Key) : Command;
 

@@ -4,6 +4,7 @@ using System.Text;
 using System.Windows.Data;
 using MultiSerialTool.Commands;
 using MultiSerialTool.Models.Localization;
+using MultiSerialTool.Services;
 using MultiSerialTool.Shared;
 using MultiSerialTool.ViewModels;
 using Application = System.Windows.Application;
@@ -868,6 +869,15 @@ public class MqttViewModel : ProtocolViewModelBase
             dispatcher.BeginInvoke(action);
     }
 
+    /// <summary>按设备文件规则把一条 MQTT 收发消息实时落盘（未启用时写入器内部直接返回）</summary>
+    public static void RecordRealtime(MqttServerInfo server, MqttDeviceInfo device, MqttLogEntry entry)
+    {
+        RealtimeFileRecorder.Current.Write(
+            MqttRuleStore.MakeDeviceKey(server, device),
+            device.DeviceId, device.DeviceId, device.Model,
+            entry.IsTx, entry.Time, entry.HexText ?? string.Empty, entry.Payload);
+    }
+
     /// <summary>追加一条消息并更新主题/设备计数；只增量刷新当前工作区</summary>
     public void AppendMessage(MqttServerInfo server, MqttLogEntry entry)
     {
@@ -887,6 +897,9 @@ public class MqttViewModel : ProtocolViewModelBase
             {
                 device.LastSeen = entry.Time;
                 device.MessageCount++;
+
+                // 实时落盘：按该设备的文件规则边收边存（未启用时写入器内部直接返回）
+                RecordRealtime(server, device, entry);
             }
         }
 

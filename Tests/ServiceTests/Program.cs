@@ -473,6 +473,85 @@ else
         string bulkPath = Path.Combine(recorderDir, $"bulk_{testPortName}.csv");
         int bulkLines = File.Exists(bulkPath) ? File.ReadAllLines(bulkPath).Length : -1;
         Check("记录器-队列冲刷无丢失", bulkLines == bulkCount + 1, $"行数 {bulkLines}");
+
+        // MQTT 等非串口协议按显式设备键写入，支持 {device} 与 {model} 占位符
+        string mqttKey = "mqtt_svc_test_" + Guid.NewGuid().ToString("N");
+        string mqttRuleFile = Path.Combine(AppPaths.FileRulesDirectory, mqttKey + ".json");
+        try
+        {
+            FileRuleStore.Save(mqttKey, new FileExportRule
+            {
+                RealtimeEnabled = true,
+                Directory = recorderDir,
+                FileName = "{device}_{model}_{date}",
+                Format = FileExportFormats.Txt
+            });
+            RealtimeFileRecorder.Current.Write(mqttKey, "dev01", "dev01", "scb",
+                false, time, "41 42", "AB");
+            RealtimeFileRecorder.Current.Write(mqttKey, "dev01", "dev01", "scb",
+                true, time, "43", "C");
+            RealtimeFileRecorder.Current.CloseAll();
+
+            string mqttPath = Path.Combine(recorderDir, $"dev01_scb_{time:yyyyMMdd}.txt");
+            Check("记录器-MQTT 显式键与 model 占位符", File.Exists(mqttPath), mqttPath);
+            if (File.Exists(mqttPath))
+            {
+                string mqttContent = File.ReadAllText(mqttPath, Encoding.UTF8);
+                Check("记录器-MQTT RX/TX 行",
+                    mqttContent.Contains("] RX AB") && mqttContent.Contains("] TX C"));
+            }
+        }
+        finally
+        {
+            RealtimeFileRecorder.Current.CloseAll();
+            try { File.Delete(mqttRuleFile); } catch { }
+        }
+
+        // MQTT 消息入口：通过 MqttViewModel.RecordRealtime 走真实规则键与日志字段落盘
+        var mqttServer = new MultiSerialTool.Protocols.Mqtt.MqttServerInfo { Id = "svc_srv", Name = "Svc" };
+        var mqttDevice = new MultiSerialTool.Protocols.Mqtt.MqttDeviceInfo
+        {
+            DeviceId = "dev02", ServerId = mqttServer.Id, Model = "ctb501"
+        };
+        string mqttLogKey = MultiSerialTool.Protocols.Mqtt.MqttRuleStore.MakeDeviceKey(mqttServer, mqttDevice);
+        string mqttLogRule = Path.Combine(AppPaths.FileRulesDirectory, mqttLogKey + ".json");
+        try
+        {
+            FileRuleStore.Save(mqttLogKey, new FileExportRule
+            {
+                RealtimeEnabled = true,
+                Directory = recorderDir,
+                FileName = "mqtt_{device}_{date}",
+                Format = FileExportFormats.Csv
+            });
+            MultiSerialTool.Protocols.Mqtt.MqttViewModel.RecordRealtime(mqttServer, mqttDevice,
+                new MultiSerialTool.Protocols.Mqtt.MqttLogEntry
+                {
+                    Time = time, IsTx = false, DeviceId = "dev02", Topic = "scb/dev02/uplink",
+                    Payload = "AB", PayloadBytes = new byte[] { 0x41, 0x42 }
+                });
+            MultiSerialTool.Protocols.Mqtt.MqttViewModel.RecordRealtime(mqttServer, mqttDevice,
+                new MultiSerialTool.Protocols.Mqtt.MqttLogEntry
+                {
+                    Time = time, IsTx = true, DeviceId = "dev02", Topic = "scb/dev02/downlink",
+                    Payload = "C", PayloadBytes = new byte[] { 0x43 }
+                });
+            RealtimeFileRecorder.Current.CloseAll();
+
+            string mqttLogPath = Path.Combine(recorderDir, $"mqtt_dev02_{time:yyyyMMdd}.csv");
+            Check("记录器-MQTT 消息入口落盘", File.Exists(mqttLogPath), mqttLogPath);
+            if (File.Exists(mqttLogPath))
+            {
+                string csv = File.ReadAllText(mqttLogPath, Encoding.UTF8);
+                Check("记录器-MQTT 消息入口 RX/TX 与 HEX",
+                    csv.Contains(",RX,41 42,AB") && csv.Contains(",TX,43,C"));
+            }
+        }
+        finally
+        {
+            RealtimeFileRecorder.Current.CloseAll();
+            try { File.Delete(mqttLogRule); } catch { }
+        }
     }
     finally
     {

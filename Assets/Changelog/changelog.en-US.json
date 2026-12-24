@@ -1,5 +1,12 @@
 [
   {
+    "version": "1.1.5",
+    "date": "2026-12-24",
+    "notes": [
+      "MQTT file rules now actually write in real time: with real-time writing enabled, every MQTT message sent or received is immediately appended to the current device's file rule in CSV / TXT / HEX / JSONL format, with a custom export directory, filename placeholders (device ID, model, date, time, datetime) and a live path preview; rule changes take effect immediately and files are flushed and closed on exit"
+    ]
+  },
+  {
     "version": "1.1.4",
     "date": "2026-12-24",
     "notes": [
