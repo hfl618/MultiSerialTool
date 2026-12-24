@@ -425,13 +425,19 @@ namespace MultiSerialTool.Views
                     // 已存在页签：逐字段增量追加，已存在的字段保留历史点
                     var diagram = runtime.Chart?.Diagram as XYDiagram2D;
                     var rules = ParseRuleBody(seg.Body);
+                    var ruleBindings = new Dictionary<string, FieldBinding>(StringComparer.Ordinal);
 
                     foreach (var rule in rules)
                     {
                         string column = $"{tabName}.{rule.Legend}";
-                        if (runtime.Fields.Any(f =>
-                                string.Equals(f.Column, column, StringComparison.Ordinal)))
+                        var existing = runtime.Fields.FirstOrDefault(f =>
+                            string.Equals(f.Column, column, StringComparison.Ordinal));
+                        if (existing is not null)
                         {
+                            // 同名图例在新规则里重新定义了取值字段：更新正则以新规则为准，
+                            // 否则旧字段正则（尤其页签锚点）不匹配新日志，整页签无数据
+                            existing.ValueRegex = rule.ValueRegex;
+                            ruleBindings[column] = existing;
                             continue;
                         }
 
@@ -447,6 +453,7 @@ namespace MultiSerialTool.Views
                         };
                         binding.Segments.Add(series);
                         runtime.Fields.Add(binding);
+                        ruleBindings[column] = binding;
 
                         if (!_recordTable.Columns.Contains(column))
                             _recordTable.Columns.Add(column, typeof(double));
@@ -454,8 +461,11 @@ namespace MultiSerialTool.Views
                         addedFields++;
                     }
 
-                    runtime.AnchorRegex = runtime.Fields.Count > 0
-                        ? runtime.Fields[0].ValueRegex : null;
+                    // 锚点取本次新规则的首个字段（而非始终取历史首个字段），
+                    // 这样换格式后页签仍能命中新日志的首字段
+                    runtime.AnchorRegex = rules.Count > 0
+                        ? ruleBindings[$"{tabName}.{rules[0].Legend}"].ValueRegex
+                        : runtime.Fields.Count > 0 ? runtime.Fields[0].ValueRegex : null;
                     ApplyAxes(runtime);
                 }
 

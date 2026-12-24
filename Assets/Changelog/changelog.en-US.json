@@ -3,7 +3,8 @@
     "version": "1.1.5",
     "date": "2026-12-24",
     "notes": [
-      "MQTT file rules now actually write in real time: with real-time writing enabled, every MQTT message sent or received is immediately appended to the current device's file rule in CSV / TXT / HEX / JSONL format, with a custom export directory, filename placeholders (device ID, model, date, time, datetime) and a live path preview; rule changes take effect immediately and files are flushed and closed on exit"
+      "MQTT file rules now actually write in real time: with real-time writing enabled, every MQTT message sent or received is immediately appended to the current device's file rule in CSV / TXT / HEX / JSONL format, with a custom export directory, filename placeholders (device ID, model, date, time, datetime) and a live path preview; rule changes take effect immediately and files are flushed and closed on exit",
+      "Fixed a conflict between old and new chart rules when using Append Parse on the serial and MQTT charts: when a rule redefined a field with the same legend in an existing tab, the old value regex and tab anchor (e.g. V_sol, Dim) stayed in place and the whole tab could not parse the new log format; Append Parse now updates the value regex of same-named legends and takes the tab anchor from the first field of the new rule, while keeping history and recorded data"
     ]
   },
   {

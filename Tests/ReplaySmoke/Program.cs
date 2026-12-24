@@ -17,6 +17,41 @@ namespace ReplaySmoke;
 /// </summary>
 internal static class Program
 {
+    // 追加解析完成会弹模态提示框：后台等窗口出现后关闭它，避免冒烟测试阻塞
+    private static void CloseDialogWhenShown(string title)
+    {
+        var closer = new System.Threading.Thread(() =>
+        {
+            var deadline = DateTime.Now.AddSeconds(5);
+            while (DateTime.Now < deadline)
+            {
+                IntPtr found = IntPtr.Zero;
+                EnumWindows((h, _) =>
+                {
+                    var sb = new StringBuilder(256);
+                    GetWindowText(h, sb, sb.Capacity);
+                    if (sb.ToString() == title) { found = h; return false; }
+                    return true;
+                }, IntPtr.Zero);
+                if (found != IntPtr.Zero)
+                {
+                    PostMessage(found, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+                    return;
+                }
+                System.Threading.Thread.Sleep(50);
+            }
+        }) { IsBackground = true };
+        closer.Start();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
     private static int _pass;
     private static int _fail;
 
@@ -267,6 +302,38 @@ internal static class Program
                   allHiddenState.Visibility == Visibility.Collapsed &&
                   GetChartPointCount(chartView) == 12,
                   $"tabs={tabItemCountAfterShow} points={GetChartPointCount(chartView)}");
+
+            // 追加解析：旧规则页签保留历史字段，但新规则重定义的同名图例须更新正则与锚点，
+            // 否则旧字段正则（如 V_sol / Dim）不匹配新日志，整页签解析不出数据
+            CloseDialogWhenShown("追加解析");
+            var chart2View = new ChartView { DataContext = workspace };
+            var paste2 = (TextBox)chart2View.FindName("PasteBox")!;
+            paste2.Text =
+                "-----chart1 n=\"光伏板\"\r\nV_sol={光伏板电压:%.2f} I_sol={光伏板电流:%.2f} P_sol={光伏板功率:%.2f}\r\n" +
+                "-----chart2 n=\"电池组\"\r\nV_bat={电池电压:%.2f}/I_bat={电池电流:%.2f}/SOC={电量:%d}\r\n" +
+                "-----chart3 n=\"LED\"\r\nV_led={LED电压:%.2f} I_led={LED电流:%.2f} P_led={LED功率:%.2f}\r\n" +
+                "-----chart4 n=\"状态\"\r\nDim={调光:%d} Mode={模式:%d} SOC={电量:%d} BP={电池百分比:%d}\r\n";
+            rebuild.Invoke(chart2View, null);
+
+            paste2.Text =
+                "-----chart1 n=\"光伏板\"\nSolar voltage={光伏板电压:%.2f} current={光伏板电流:%.2f} power={光伏板功率:%.2f} current offset={电流偏置:%.3f} pwm={PWM:%.2f}\n" +
+                "-----chart2 n=\"电池组\"\nBattery voltage={电池电压:%.2f} current={电池电流:%.2f} capacity={电量:%d} mode={模式:%d}\n" +
+                "-----chart3 n=\"LED\"\nLED voltage={LED电压:%.2f} current={LED电流:%.2f} power={LED功率:%.2f} energy={能量:%.2f}\n" +
+                "-----chart4 n=\"状态\"\nMode={模式:%d}\n";
+            var merge = typeof(ChartView).GetMethod("MergeRules", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            merge.Invoke(chart2View, null);
+
+            workspace.ReplayRx(new DateTime(2026, 12, 24, 19, 2, 43),
+                Encoding.UTF8.GetBytes(
+                    "-------------------------------------- 2026-12-24 19:2:44 --------------------------------------\n" +
+                    "  Solar voltage: 27.20, current: 0.06,    power: 1.67, current offset: 0.303, pwm: 0.54\n" +
+                    "Battery voltage: 14.58, current: 0.09, capacity: 100, mode: 3\n" +
+                    "    LED voltage: 37.21, current: 0.06,    power: 2.40, energy: 0.00"),
+                logEntry: false);
+            await WaitForChartPointsAsync(chart2View, 14);
+            Check("追加解析更新旧字段正则与锚点，新格式日志可解析",
+                  GetChartPointCount(chart2View) == 14,
+                  $"points={GetChartPointCount(chart2View)}");
 
             // 大批量：贴近真实 3379 行、跨度近 16 小时的 TXT 记录
             string big = Path.Combine(root, "big.txt");

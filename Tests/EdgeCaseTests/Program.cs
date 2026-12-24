@@ -883,5 +883,36 @@ int upSteps = 0;
 while (historyComposer.HistoryUp()) upSteps++;
 Check("Composer-发送历史封顶 50", upSteps == 50, $"steps={upSteps}");
 
+// 7e. 真实 SCx 文本上报：同一行多字段、含 current offset / pwm，按图例取各自数值
+const string scxLog =
+    "-------------------------------------- 2026-12-24 19:2:44 --------------------------------------\n" +
+    "  Solar voltage: 27.20, current: 0.06,    power: 1.67, current offset: 0.303, pwm: 0.54\n" +
+    "Battery voltage: 14.58, current: 0.09, capacity: 100, mode: 3\n" +
+    "    LED voltage: 37.21, current: 0.06,    power: 2.40, energy: 0.00";
+var scxSolar = MatchFields(BuildFields(
+    "Solar voltage={光伏板电压:%.2f} current={光伏板电流:%.2f} power={光伏板功率:%.2f} current offset={电流偏置:%.3f} pwm={PWM:%.2f}\n"), scxLog);
+Check("Chart-SCx 光伏板 5 字段（含 current offset / pwm）",
+    scxSolar.Count == 5
+    && Math.Abs(scxSolar["光伏板电流"] - 0.06) < 1e-9
+    && Math.Abs(scxSolar["电流偏置"] - 0.303) < 1e-9
+    && Math.Abs(scxSolar["PWM"] - 0.54) < 1e-9,
+    string.Join(", ", scxSolar.Select(kv => $"{kv.Key}={kv.Value}")));
+var scxBattery = MatchFields(BuildFields(
+    "Battery voltage={电池电压:%.2f} current={电池电流:%.2f} capacity={电量:%d} mode={模式:%d}\n"), scxLog);
+Check("Chart-SCx 电池组 4 字段",
+    scxBattery.Count == 4 && Math.Abs(scxBattery["电池电压"] - 14.58) < 1e-9
+    && scxBattery["电量"] == 100 && scxBattery["模式"] == 3,
+    string.Join(", ", scxBattery.Select(kv => $"{kv.Key}={kv.Value}")));
+var scxLed = MatchFields(BuildFields(
+    "LED voltage={LED电压:%.2f} current={LED电流:%.2f} power={LED功率:%.2f} energy={能量:%.2f}\n"), scxLog);
+Check("Chart-SCx LED 4 字段",
+    scxLed.Count == 4 && Math.Abs(scxLed["LED功率"] - 2.40) < 1e-9
+    && Math.Abs(scxLed["能量"] - 0.00) < 1e-9,
+    string.Join(", ", scxLed.Select(kv => $"{kv.Key}={kv.Value}")));
+var scxState = MatchFields(BuildFields("Mode={模式:%d}\n"), scxLog);
+Check("Chart-SCx 状态页签 模式=3",
+    scxState.Count == 1 && scxState["模式"] == 3,
+    string.Join(", ", scxState.Select(kv => $"{kv.Key}={kv.Value}")));
+
 Console.WriteLine($"=== 结果：{pass} 通过 / {fail} 失败 ===");
 return fail == 0 ? 0 : 1;
