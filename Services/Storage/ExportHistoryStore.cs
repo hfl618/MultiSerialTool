@@ -92,6 +92,46 @@ public static class ExportHistoryStore
     }
 
     /// <summary>
+    /// 启动时清理：移除上次异常退出残留的“记录中”记录（EndTime 为空），
+    /// 并删除历史中引用到但为 0 字节的空文件，避免条目与空文件日积月累。
+    /// 正常退出时所有记录都会由 CloseAll 结算，因此启动阶段剩余的“记录中”必为残留。
+    /// </summary>
+    public static (int RemovedRecords, int DeletedFiles) CleanupStale()
+    {
+        lock (Sync)
+        {
+            var records = Records();
+            var paths = records.Select(r => r.FilePath)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            int removed = records.RemoveAll(r => r.EndTime is null);
+
+            int deleted = 0;
+            foreach (var path in paths)
+            {
+                try
+                {
+                    if (File.Exists(path) && new FileInfo(path).Length == 0)
+                    {
+                        File.Delete(path);
+                        deleted++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogService.Current.Error("Export", $"清理空导出文件失败 {path}：{ex.Message}");
+                }
+            }
+
+            if (removed > 0)
+                Save(records);
+
+            return (removed, deleted);
+        }
+    }
+
+    /// <summary>
     /// 删除历史记录，返回删除条数。界面拿到的是快照副本，
     /// 因此按设备、文件与开始时间三个字段匹配原始记录。
     /// </summary>

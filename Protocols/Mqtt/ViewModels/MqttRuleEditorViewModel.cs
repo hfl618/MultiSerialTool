@@ -293,6 +293,10 @@ public sealed class MqttRuleEditorViewModel : ViewModelBase
         SelectedChart = Charts.FirstOrDefault();
 
         _fileRule = FileRuleStore.Load(key);
+        _realtimeEnabled = _fileRule.RealtimeEnabled;
+        _fileDirectory = _fileRule.Directory;
+        _customFileName = _fileRule.FileName;
+        _fileFormat = _fileRule.Format;
         RaiseFileRuleProperties();
         CommandStatus = string.Empty;
     }

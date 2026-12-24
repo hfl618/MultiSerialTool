@@ -570,7 +570,7 @@ Check("扩展名映射", FileExportFormats.GetExtension(FileExportFormats.Csv) =
                    && FileExportFormats.GetExtension(FileExportFormats.Json) == ".jsonl");
 Check("下拉选项顺序", string.Join(",", FileExportFormats.All) == "csv,txt,hex,json");
 Check("默认导出目录在文档下", AppPaths.DefaultExportDirectory.Contains("MultiSerialTool"));
-Check("默认规则开启实时写入", FileRuleStore.CreateDefault().RealtimeEnabled);
+Check("默认规则关闭实时写入", !FileRuleStore.CreateDefault().RealtimeEnabled);
 
 // ================= F. 更新清单与版本比较 =================
 Console.WriteLine();

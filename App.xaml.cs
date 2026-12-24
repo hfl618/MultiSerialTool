@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Threading;
 using MultiSerialTool.Models.Localization;
 using MultiSerialTool.Services;
+using MultiSerialTool.Services.Storage;
 using MultiSerialTool.Services.Update;
 
 namespace MultiSerialTool;
@@ -31,6 +32,8 @@ public partial class App : System.Windows.Application
 
         LogService.Current.Info(Source, "Startup",
             $"程序启动，版本 {GetType().Assembly.GetName().Version}，CLR {Environment.Version}");
+
+        CleanupStaleExportHistory();
 
         // 启动静默检查更新：不弹窗、不阻断，结果留在 UpdateService.LastResult 供关于页展示
         _ = Task.Run(async () =>
@@ -62,6 +65,24 @@ public partial class App : System.Windows.Application
         NLog.LogManager.Flush();
         NLog.LogManager.Shutdown();
         base.OnExit(e);
+    }
+
+    /// <summary>清理上次异常退出残留的“记录中”导出记录与 0 字节导出文件</summary>
+    private static void CleanupStaleExportHistory()
+    {
+        try
+        {
+            var (removed, deleted) = ExportHistoryStore.CleanupStale();
+            if (removed > 0 || deleted > 0)
+            {
+                LogService.Current.Info(Source, "Startup",
+                    $"已清理残留导出记录 {removed} 条、0 字节文件 {deleted} 个");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogService.Current.Error(Source, "Startup", $"清理导出历史失败：{ex.Message}");
+        }
     }
 
     /// <summary>冲刷实时导出队列并关闭文件；失败只记日志，不阻塞退出</summary>

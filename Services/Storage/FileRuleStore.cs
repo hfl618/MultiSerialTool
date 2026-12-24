@@ -23,10 +23,10 @@ public static class FileRuleStore
         RuleChanged?.Invoke(deviceKey);
     }
 
-    /// <summary>默认规则：默认开启实时写入，避免未配置时卡死/崩溃丢数据；导出到文档默认目录，CSV 结构</summary>
+    /// <summary>默认规则：默认不开启实时写入，避免新设备未经确认就落盘；导出到文档默认目录，CSV 结构</summary>
     public static FileExportRule CreateDefault() => new()
     {
-        RealtimeEnabled = true,
+        RealtimeEnabled = false,
         Directory = AppPaths.DefaultExportDirectory,
         FileName = string.Empty,
         Format = FileExportFormats.Csv

@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.1.6",
+    "date": "2026-12-24",
+    "notes": [
+      "Fixed the MQTT Rules tab still showing the previous device's file rule after switching devices: the real-time writing switch, export directory, custom filename and export format now reload from the newly selected device, preventing accidental edits to its file rule from stale UI values",
+      "New devices now default to real-time writing off: a device without a saved file rule no longer records to disk automatically; enable it manually in the file rule section",
+      "Stale In Progress export history entries left by an abnormal exit are now cleaned up on startup, along with any 0-byte export files they reference, so records and empty files no longer accumulate"
+    ]
+  },
+  {
     "version": "1.1.5",
     "date": "2026-12-24",
     "notes": [

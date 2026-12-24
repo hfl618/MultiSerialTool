@@ -8,6 +8,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>ServiceTests</AssemblyName>
     <MainBinDir Condition="'$(MainBinDir)' == ''">..\..\bin\Debug\net9.0-windows</MainBinDir>
+    <DefaultItemExcludes>$(DefaultItemExcludes);buildcheck\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
