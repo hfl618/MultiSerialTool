@@ -51,9 +51,6 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         ? null
         : WorkspaceState.Load().SelectedDeviceType;
 
-    /// <summary>端口刷新是否在进行中（后台 WMI 查询期间不重入）</summary>
-    private bool _refreshing;
-
     /// <summary>热插拔 WMI 监听</summary>
     private readonly SerialDeviceWatcher _deviceWatcher = new();
 
@@ -207,7 +204,10 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         if (removedPorts.Length == 0)
             return;
 
-        string[] currentPorts = SerialPort.GetPortNames();
+        var scan = await Task.Run(SerialPortInfoProvider.QueryAll);
+        string[] currentPorts = scan.Succeeded
+            ? scan.Descriptors.Keys.ToArray()
+            : SerialPort.GetPortNames();
         foreach (var device in Devices.ToList())
         {
             if (device.State is not (DeviceState.Connected or DeviceState.Connecting))
@@ -488,10 +488,9 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
         LogService.Current.Error("Serial", $"{device.Name} 运行异常：{ex.Message}");
 
         // 物理拔线时端口已不在系统枚举中，设备行将被热插拔刷新移除，不弹窗；
-        // 端口仍在线（波特率/线路错误等）才弹窗提示。
-        bool stillPresent = SerialPort.GetPortNames()
-            .Any(p => string.Equals(p, device.Name, StringComparison.OrdinalIgnoreCase));
-        if (stillPresent)
+        // 端口仍在线（波特率/线路错误等）才弹窗提示。用 SetupAPI 在线枚举判断，
+        // 避免 SERIALCOMM 残留项把已拔出端口误判为在线。
+        if (SerialPortInfoProvider.IsPortPresent(device.Name))
             NotifyError(device, ex.Message, Loc.T("串口连接异常"));
     }
 
@@ -940,16 +939,23 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
 
     /// <summary>
     /// 首次枚举本机所有 COM 口并生成行数据。
-    /// WMI 补全信息需 1 秒以上，放到后台线程，避免启动阶段界面无响应。
+    /// SetupAPI 毫秒级枚举当前在线端口，避免阻塞启动阶段界面。
     /// </summary>
     private async Task LoadPortsAsync()
     {
         try
         {
-            var descriptors = await Task.Run(SerialPortInfoProvider.QueryAll);
+            var scan = await Task.Run(SerialPortInfoProvider.QueryAll);
+            string[] ports = scan.Succeeded
+                ? scan.Descriptors.Keys.ToArray()
+                : SerialPort.GetPortNames();
 
-            foreach (string port in SerialPort.GetPortNames())
-                Devices.Add(CreateDevice(port, descriptors.GetValueOrDefault(port)));
+            foreach (string port in ports)
+            {
+                if (Devices.Any(d => string.Equals(d.Name, port, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                Devices.Add(CreateDevice(port, scan.Descriptors.GetValueOrDefault(port)));
+            }
 
             // 默认选中首行：规则页的文件规则跟随选中设备，未选中时整块不可编辑
             if (_selectedDevice is null && Devices.Count > 0)
@@ -965,20 +971,18 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
     /// 重新扫描并差量更新：
     /// 已消失的口（含已连接）关闭移除，新出现的口加入，未变化的保留原状态。
     /// 返回本次新加入的设备列表，供热插拔自动重连判断。
-    /// WMI 查询在后台线程完成，UI 线程只做集合更新，避免刷新时界面卡顿。
+    /// 端口来源优先 SetupAPI 在线枚举，过滤掉已拔出但 SERIALCOMM 仍有残留的幽灵口。
     /// </summary>
     private async Task<List<SerialDeviceInfo>> RefreshPortsAsync()
     {
-        // 热插拔去抖与手动刷新可能叠加触发：后台查询期间不重入
-        if (_refreshing)
-            return new List<SerialDeviceInfo>();
-
-        _refreshing = true;
         try
         {
-            var descriptors = await Task.Run(SerialPortInfoProvider.QueryAll);
+            var scan = await Task.Run(SerialPortInfoProvider.QueryAll);
 
-            string[] currentPorts = SerialPort.GetPortNames();
+            string[] currentPorts = scan.Succeeded
+                ? scan.Descriptors.Keys.ToArray()
+                : SerialPort.GetPortNames();
+            var descriptors = scan.Descriptors;
             var currentSet = new HashSet<string>(currentPorts, StringComparer.OrdinalIgnoreCase);
 
             bool selectedRemoved = false;
@@ -1034,9 +1038,10 @@ public class SerialViewModel : ProtocolViewModelBase, IDisposable
 
             return addedDevices;
         }
-        finally
+        catch (Exception ex)
         {
-            _refreshing = false;
+            LogService.Current.Error("Serial", $"串口刷新失败：{ex.Message}");
+            return new List<SerialDeviceInfo>();
         }
     }
 
