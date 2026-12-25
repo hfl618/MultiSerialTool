@@ -238,7 +238,7 @@ public sealed class MqttRuleEditorViewModel : ViewModelBase
             {
                 string model = string.IsNullOrWhiteSpace(server.DefaultModel) ? "+" : server.DefaultModel;
                 string topic = device is not null
-                    ? server.BuildTopic(device, rule.Name)
+                    ? MqttViewModel.ResolveRuleTopic(server, device, rule)
                     : server.BuildTopic(model, "+", rule.Name);
                 TopicRows.Add(new MqttRuleTopicRow
                 {

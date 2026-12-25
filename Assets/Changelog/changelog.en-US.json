@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.1.8",
+    "date": "2026-12-25",
+    "notes": [
+      "MQTT connected devices on the left now filter by the selected topic: switching topics shows only devices belonging to that topic (whose uplink or downlink topic, or received message topic, matches the filter); clicking a device to view its messages keeps the topic filter instead of jumping back to all devices, and the header count and empty state follow the filtered result; Show All Messages or clearing the topic selection restores all devices",
+      "MQTT topic templates now support custom placeholder variables and a custom device ID placeholder name, and rule names may contain multiple slash-separated segments, enabling Aliyun-style topics such as /{productKey}/{deviceName}/thing/{topic}; template validation only requires balanced braces and valid placeholder names, and literals forbid spaces and + / #",
+      "MQTT manual devices can now set their own uplink and downlink topics explicitly, which take precedence over the topic template while other rules are still generated from the template; the add-device dialog validates uplink wildcard syntax and rejects wildcards in the downlink topic; deleting a device can optionally delete its rule file; double-clicking a server row connects or disconnects it",
+      "Serial hotplug monitoring now uses native device notifications: it registers for serial device interface messages and receives arrival and removal events within milliseconds instead of continuously polling WMI, which caused UI stutter; port enumeration prefers live SetupAPI ports to filter out ghost serial ports left in the registry after unplugging"
+    ]
+  },
+  {
     "version": "1.1.7",
     "date": "2026-12-25",
     "notes": [

@@ -33,6 +33,13 @@ public static class MqttRuleStore
     public static void Save(MqttServerInfo server, MqttDeviceInfo device, MqttRuleFile file)
         => JsonFile.Save(GetRulePath(MakeDeviceKey(server, device)), file);
 
+    public static void Delete(MqttServerInfo server, MqttDeviceInfo device)
+    {
+        string path = GetRulePath(MakeDeviceKey(server, device));
+        if (File.Exists(path))
+            File.Delete(path);
+    }
+
     /// <summary>深拷贝图表解析规则：编辑取消或保存时与原对象隔离</summary>
     public static MqttChartRule Clone(MqttChartRule source) => new()
     {

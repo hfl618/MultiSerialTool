@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
         Title="{loc:Translate 服务器设置}"
-        Height="620" Width="540"
-        MinHeight="500" MinWidth="480"
+        Height="760" Width="560"
+        MinHeight="560" MinWidth="480"
         WindowStartupLocation="CenterOwner"
         Background="#F5F5F5">
     <DockPanel Margin="14">
@@ -42,15 +42,24 @@
 
                 <TextBlock Text="{loc:Translate 主题模板}" Margin="0,8,0,2"/>
                 <TextBox x:Name="TemplateInput" Height="26" VerticalContentAlignment="Center"
-                         ToolTip="{loc:Translate 支持 model、deviceId、topic 占位符（花括号包裹）}"/>
+                         ToolTip="{loc:Translate 支持任意花括号占位符；内置 model、deviceId、topic，其余取下方主题变量；不要求必须包含 deviceId 或 topic}"/>
 
-                <TextBlock Text="{loc:Translate 默认主题规则}" FontWeight="SemiBold" Margin="0,12,0,4"/>
+                <TextBlock Text="{loc:Translate 设备 ID 占位符}" Margin="0,8,0,2"/>
+                <TextBox x:Name="DeviceIdPlaceholderInput" Height="26" VerticalContentAlignment="Center"
+                         ToolTip="{loc:Translate 主题模板中代表设备 ID 的占位符名称，默认 deviceId；可填 deviceName、sn 等}"/>
+
+                <TextBlock Text="{loc:Translate 主题变量（每行 名称＝值）}" Margin="0,8,0,2"/>
+                <TextBox x:Name="VarsInput" Height="56" AcceptsReturn="True"
+                         TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                         ToolTip="{loc:Translate 模板自定义变量的值，如 productKey＝abc123；名称仅限字母、数字、下划线}"/>
+
+                <TextBlock Text="{loc:Translate 默认主题规则（名称可含斜杠，如 event/property/post）}" FontWeight="SemiBold" Margin="0,12,0,4"/>
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0">
                         <Button Content="{loc:Translate 添加规则}" Click="AddRule_Click" Margin="0,0,0,6"/>
                         <Button Content="{loc:Translate 删除规则}" Click="RemoveRule_Click"/>
                     </StackPanel>
-                    <ListBox x:Name="RulesList" Height="190"
+                    <ListBox x:Name="RulesList" Height="170"
                              BorderBrush="#CCCCCC" BorderThickness="1"
                              ScrollViewer.VerticalScrollBarVisibility="Auto">
                         <ListBox.ItemTemplate>
@@ -72,7 +81,7 @@
                     </ListBox>
                 </DockPanel>
 
-                <TextBlock Text="{loc:Translate 主题模板支持 model、deviceId、topic 占位符（花括号包裹）；默认按型号生成一条型号/+/# 订阅过滤器}"
+                <TextBlock Text="{loc:Translate 主题模板可包含任意花括号占位符，字面量不能含空格与通配符；订阅过滤请在左侧主题列表手动添加}"
                            TextWrapping="Wrap" Foreground="#78909C" FontSize="11" Margin="0,6,0,0"/>
             </StackPanel>
         </ScrollViewer>

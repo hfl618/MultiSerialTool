@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:loc="clr-namespace:MultiSerialTool.Models.Localization"
         Title="{loc:Translate 新增设备}"
-        Height="360" Width="460"
+        Height="500" Width="480"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="#F5F5F5">
@@ -30,6 +30,14 @@
 
             <TextBlock Text="{loc:Translate 名称（可选）}" Margin="0,10,0,2"/>
             <TextBox x:Name="NameInput" Height="26" VerticalContentAlignment="Center"/>
+
+            <TextBlock Text="{loc:Translate 上行主题（可选，完整主题或加号/井号过滤器）}" Margin="0,10,0,2"/>
+            <TextBox x:Name="UplinkTopicInput" Height="26" VerticalContentAlignment="Center"
+                     ToolTip="{loc:Translate 留空则按服务器主题模板生成；填写后该设备优先按此主题/过滤器接收消息，无需从主题拆出设备 ID}"/>
+
+            <TextBlock Text="{loc:Translate 下行主题（可选，完整主题）}" Margin="0,10,0,2"/>
+            <TextBox x:Name="DownlinkTopicInput" Height="26" VerticalContentAlignment="Center"
+                     ToolTip="留空则按服务器主题模板生成" />
 
             <TextBlock Text="{loc:Translate 沿用图表规则（可选）}" Margin="0,10,0,2"/>
             <ComboBox x:Name="RuleSourceBox" Height="26"

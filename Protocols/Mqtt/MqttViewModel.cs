@@ -144,7 +144,8 @@ public class MqttViewModel : ProtocolViewModelBase
     }
 
     /// <summary>服务器右键菜单文本，随当前服务器连接状态切换</summary>
-    public string ConnectServerMenuText => SelectedServer?.State == DeviceState.Connected
+    public string ConnectServerMenuText => SelectedServer is { } server &&
+        (_reconnectCts.ContainsKey(server.Id) || server.State == DeviceState.Connected)
         ? Loc.T("断开服务器")
         : Loc.T("连接服务器");
 
@@ -199,6 +200,10 @@ public class MqttViewModel : ProtocolViewModelBase
 
             if (_syncingSelection)
                 return;
+
+            _deviceListTopic = value;
+            _topicMatchedDeviceIds = null;
+            DevicesView.Refresh();
 
             if (value is not null)
             {
@@ -259,8 +264,9 @@ public class MqttViewModel : ProtocolViewModelBase
         }
     }
 
-    public MqttViewModel()
+    public MqttViewModel(string? serversPath = null)
     {
+        _serversPath = serversPath;
         Title = "MQTT";
         CommandRunner = new MqttCommandRunner(this);
         WorkspaceVm = new MqttWorkspaceViewModel(this);
@@ -275,21 +281,59 @@ public class MqttViewModel : ProtocolViewModelBase
         ToggleDeviceSearchCommand = new RelayCommand(() => DeviceSearchOpen = !DeviceSearchOpen);
         SelectFirstDeviceCommand = new RelayCommand(SelectFirstDevice);
         DevicesView = CollectionViewSource.GetDefaultView(Devices);
-        DevicesView.Filter = o => o is MqttDeviceInfo device && MatchesDeviceSearch(device);
+        DevicesView.Filter = o => o is MqttDeviceInfo device && MatchesDeviceVisible(device);
 
-        var (savedServers, selectedId) = MqttServerStore.Load();
+        var (savedServers, selectedId) = MqttServerStore.Load(serversPath);
         foreach (var server in savedServers)
-        {
-            SyncDefaultTopicFilters(server);
             Servers.Add(server);
-        }
 
         SelectedServer = Servers.FirstOrDefault(s => s.Id == selectedId) ?? Servers.FirstOrDefault();
     }
 
+    private readonly string? _serversPath;
+
     /// <summary>把服务器配置（地址、认证信息、主题规则与订阅过滤器）写入磁盘</summary>
     private void SaveServers()
-        => MqttServerStore.Save(Servers, SelectedServer?.Id);
+        => MqttServerStore.Save(Servers, SelectedServer?.Id, _serversPath);
+
+    private bool MatchesDeviceVisible(MqttDeviceInfo device)
+        => MatchesDeviceTopic(device) && MatchesDeviceSearch(device);
+
+    /// <summary>设备列表过滤所用主题：点设备清空 SelectedTopic 时保留，避免列表跳回全部设备</summary>
+    private MqttTopicInfo? _deviceListTopic;
+    /// <summary>设备列表主题下通过消息命中的设备 ID 集合；懒计算，主题/服务器变化时清空</summary>
+    private HashSet<string>? _topicMatchedDeviceIds;
+
+    /// <summary>设备是否归属于选中主题：其上下行主题或已收消息主题命中主题过滤器</summary>
+    private bool MatchesDeviceTopic(MqttDeviceInfo device)
+    {
+        if (_deviceListTopic is not { } topic)
+            return true;
+
+        string filter = topic.Topic;
+        if (MqttTopicFilter.Matches(filter, device.UplinkTopic) ||
+            MqttTopicFilter.Matches(filter, device.DownlinkTopic))
+            return true;
+
+        var server = SelectedServer;
+        if (server is null)
+            return false;
+
+        _topicMatchedDeviceIds ??= BuildTopicMatchedDeviceIds(server, filter);
+        return _topicMatchedDeviceIds.Contains(device.DeviceId);
+    }
+
+    private static HashSet<string> BuildTopicMatchedDeviceIds(MqttServerInfo server, string filter)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var message in server.Messages)
+        {
+            if (!string.IsNullOrWhiteSpace(message.DeviceId) && MqttTopicFilter.Matches(filter, message.Topic))
+                ids.Add(message.DeviceId);
+        }
+
+        return ids;
+    }
 
     private bool MatchesDeviceSearch(MqttDeviceInfo device)
     {
@@ -304,7 +348,7 @@ public class MqttViewModel : ProtocolViewModelBase
 
     private void SelectFirstDevice()
     {
-        var first = Devices.FirstOrDefault(MatchesDeviceSearch);
+        var first = Devices.FirstOrDefault(MatchesDeviceVisible);
         if (first is not null)
             SelectedDevice = first;
     }
@@ -324,7 +368,34 @@ public class MqttViewModel : ProtocolViewModelBase
         }
 
         ScopeKind = MqttScopeKind.Server;
+        ClearDeviceListTopic();
         WorkspaceVm.Refresh();
+    }
+
+    /// <summary>清除设备列表的主题过滤，显示全部设备</summary>
+    private void ClearDeviceListTopic()
+    {
+        if (_deviceListTopic is null)
+            return;
+
+        _deviceListTopic = null;
+        _topicMatchedDeviceIds = null;
+        DevicesView.Refresh();
+    }
+
+    /// <summary>
+    /// 解析设备主题规则对应的实际主题：uplink/downlink 规则优先用设备显式填写的上下行主题，
+    /// 其余规则（或显式值为空时）按服务器主题模板生成。
+    /// </summary>
+    public static string ResolveRuleTopic(MqttServerInfo server, MqttDeviceInfo device, MqttTopicRule rule)
+    {
+        if (string.Equals(rule.Name, "downlink", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(device.DownlinkTopic))
+            return device.DownlinkTopic.Trim();
+        if (string.Equals(rule.Name, "uplink", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(device.UplinkTopic))
+            return device.UplinkTopic.Trim();
+        return server.BuildTopic(device, rule.Name);
     }
 
     /// <summary>
@@ -342,7 +413,7 @@ public class MqttViewModel : ProtocolViewModelBase
             string.Equals(r.Name, value, StringComparison.OrdinalIgnoreCase));
         if (topicRule is not null)
         {
-            topic = server.BuildTopic(device, topicRule.Name);
+            topic = ResolveRuleTopic(server, device, topicRule);
             return true;
         }
 
@@ -611,6 +682,7 @@ public class MqttViewModel : ProtocolViewModelBase
         var cts = new CancellationTokenSource();
         _reconnectCts[server.Id] = cts;
         RaisePropertyChanged(nameof(ConnectActionText));
+        RaisePropertyChanged(nameof(ConnectServerMenuText));
         _ = AutoReconnectLoopAsync(server, reason, cts);
     }
 
@@ -670,6 +742,7 @@ public class MqttViewModel : ProtocolViewModelBase
             {
                 _reconnectCts.Remove(server.Id);
                 RaisePropertyChanged(nameof(ConnectActionText));
+                RaisePropertyChanged(nameof(ConnectServerMenuText));
 
                 if (canceled && Servers.Contains(server) && server.State != DeviceState.Connected)
                 {
@@ -686,6 +759,7 @@ public class MqttViewModel : ProtocolViewModelBase
         {
             cts.Cancel();
             RaisePropertyChanged(nameof(ConnectActionText));
+            RaisePropertyChanged(nameof(ConnectServerMenuText));
         }
     }
 
@@ -736,55 +810,97 @@ public class MqttViewModel : ProtocolViewModelBase
         });
     }
 
+    public const string DefaultDeviceId = "default";
+
+    private MqttDeviceInfo EnsureAutoDevice(MqttServerInfo server, string deviceId, string model)
+    {
+        var device = server.Devices.FirstOrDefault(d =>
+            !d.IsReplay && string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+        if (device is not null)
+        {
+            if (string.IsNullOrWhiteSpace(device.Model))
+                device.Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model;
+            return device;
+        }
+
+        // 与回放设备 ID 撞名时给自动发现设备加后缀，避免出现重复设备
+        string uniqueId = deviceId;
+        int suffix = 1;
+        while (server.Devices.Any(d =>
+                   string.Equals(d.DeviceId, uniqueId, StringComparison.OrdinalIgnoreCase)))
+        {
+            uniqueId = $"{deviceId}_{suffix++}";
+        }
+
+        device = new MqttDeviceInfo
+        {
+            DeviceId = uniqueId,
+            Name = string.Equals(deviceId, DefaultDeviceId, StringComparison.OrdinalIgnoreCase)
+                ? Loc.T("默认设备")
+                : string.Empty,
+            ServerId = server.Id,
+            Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model,
+            Source = MqttDeviceInfo.SourceAuto
+        };
+        device.UplinkTopic = server.BuildTopic(device, "uplink");
+        device.DownlinkTopic = server.BuildTopic(device, "downlink");
+        server.Devices.Add(device);
+        if (ReferenceEquals(server, SelectedServer))
+        {
+            Devices.Add(device);
+            WorkspaceVm.AddChartDevice(server, device);
+        }
+
+        return device;
+    }
+
+    /// <summary>
+    /// 解析入站主题归属：先匹配手动设备的显式上行主题过滤器，再按主题模板捕获占位符。
+    /// 返回 false 表示取不到设备标识，调用方归入默认设备。
+    /// </summary>
+    public static bool TryResolveMessageDevice(MqttServerInfo server, string topic,
+        out MqttDeviceInfo? mapped, out string deviceId, out string model)
+    {
+        mapped = null;
+        deviceId = string.Empty;
+        model = string.Empty;
+
+        foreach (var device in server.Devices)
+        {
+            if (device.IsReplay || !device.IsManual || string.IsNullOrWhiteSpace(device.UplinkTopic))
+                continue;
+            if (!MqttTopicFilter.Matches(device.UplinkTopic, topic))
+                continue;
+
+            mapped = device;
+            deviceId = device.DeviceId;
+            model = device.Model;
+            return true;
+        }
+
+        if (!server.TryParseTopic(topic, out Dictionary<string, string> captures))
+            return false;
+
+        if (captures.TryGetValue("model", out string? capturedModel))
+            model = capturedModel;
+        return server.TryGetDeviceId(captures, out deviceId);
+    }
+
     private void HandleIncomingMessage(MqttServerInfo server, MqttIncomingMessage message)
     {
         DateTime now = DateTime.Now;
-        string deviceId = string.Empty;
 
-        if (server.TryParseTopic(message.Topic, out string model, out string parsedDeviceId, out _))
-        {
-            deviceId = parsedDeviceId;
-            // 回放设备只消费导入文件，不参与实时匹配；指定设备与自动发现按设备 ID 归并为同一台
-            var device = server.Devices.FirstOrDefault(d =>
-                !d.IsReplay &&
-                string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
-            if (device is null)
-            {
-                // 与回放设备 ID 撞名时给自动发现设备加后缀，避免出现重复设备
-                string uniqueId = deviceId;
-                int suffix = 1;
-                while (server.Devices.Any(d =>
-                           string.Equals(d.DeviceId, uniqueId, StringComparison.OrdinalIgnoreCase)))
-                {
-                    uniqueId = $"{deviceId}_{suffix++}";
-                }
-                deviceId = uniqueId;
+        bool resolved = TryResolveMessageDevice(server, message.Topic,
+            out MqttDeviceInfo? mapped, out string resolvedId, out string model);
+        MqttDeviceInfo device = mapped
+            ?? EnsureAutoDevice(server,
+                resolved && resolvedId.Length > 0 ? resolvedId : DefaultDeviceId,
+                model);
+        string deviceId = device.DeviceId;
 
-                device = new MqttDeviceInfo
-                {
-                    DeviceId = deviceId,
-                    ServerId = server.Id,
-                    Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model,
-                    Source = MqttDeviceInfo.SourceAuto
-                };
-                device.UplinkTopic = server.BuildTopic(device, "uplink");
-                device.DownlinkTopic = server.BuildTopic(device, "downlink");
-                server.Devices.Add(device);
-                if (ReferenceEquals(server, SelectedServer))
-                {
-                    Devices.Add(device);
-                    WorkspaceVm.AddChartDevice(server, device);
-                }
-            }
-            else if (string.IsNullOrWhiteSpace(device.Model))
-            {
-                device.Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model;
-            }
-
-            device.State = DeviceState.Connected;
-            device.ErrorMessage = null;
-            device.LastSeen = now;
-        }
+        device.State = DeviceState.Connected;
+        device.ErrorMessage = null;
+        device.LastSeen = now;
 
         var entry = new MqttLogEntry
         {
@@ -911,6 +1027,14 @@ public class MqttViewModel : ProtocolViewModelBase
                 topic.MessageCount++;
         }
 
+        if (_topicMatchedDeviceIds is not null && _deviceListTopic is { } deviceListTopic &&
+            ReferenceEquals(server, SelectedServer) && !string.IsNullOrWhiteSpace(entry.DeviceId) &&
+            MqttTopicFilter.Matches(deviceListTopic.Topic, entry.Topic) &&
+            _topicMatchedDeviceIds.Add(entry.DeviceId))
+        {
+            DevicesView.Refresh();
+        }
+
         if (!string.IsNullOrWhiteSpace(entry.DeviceId))
         {
             var device = server.Devices.FirstOrDefault(d =>
@@ -990,6 +1114,7 @@ public class MqttViewModel : ProtocolViewModelBase
         Topics.Remove(topic);
         if (ScopeKind == MqttScopeKind.Topic)
             ScopeKind = MqttScopeKind.Server;
+        ClearDeviceListTopic();
         RecalculateCounts(server);
         WorkspaceVm.Refresh();
         SaveServers();
@@ -1028,6 +1153,12 @@ public class MqttViewModel : ProtocolViewModelBase
             Model = window.ResultModel,
             Source = replay ? MqttDeviceInfo.SourceReplay : MqttDeviceInfo.SourceManual
         };
+
+        if (!replay)
+        {
+            device.UplinkTopic = window.ResultUplinkTopic;
+            device.DownlinkTopic = window.ResultDownlinkTopic;
+        }
 
         var ruleSource = window.ResultRuleSource;
         if (ruleSource is not null)
@@ -1073,21 +1204,24 @@ public class MqttViewModel : ProtocolViewModelBase
         MqttRuleStore.Save(server, target, targetFile);
     }
 
-    /// <summary>删除设备：指定/自动/回放均可删除，保留规则文件避免误删解析规则</summary>
+    /// <summary>删除设备：可选是否同时删除规则文件</summary>
     public void DeleteDevice(MqttDeviceInfo device)
     {
         var server = SelectedServer;
         if (server is null || !server.Devices.Contains(device))
             return;
 
-        if (MessageBox.Show(
-                Loc.T("确定删除设备“{0}”？仅删除设备条目，不删除规则文件。", device.DeviceId),
-                Loc.T("删除设备"), MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+        var choice = MessageBox.Show(
+            Loc.T("确定删除设备“{0}”？\n「是」同时删除规则文件；「否」仅删除设备条目，保留规则文件；「取消」不删除。", device.DeviceId),
+            Loc.T("删除设备"), MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+        if (choice is not (MessageBoxResult.Yes or MessageBoxResult.No))
             return;
 
         bool wasSelected = ReferenceEquals(SelectedDevice, device);
         server.Devices.Remove(device);
         Devices.Remove(device);
+        if (choice == MessageBoxResult.Yes)
+            MqttRuleStore.Delete(server, device);
 
         if (wasSelected)
             SelectedDevice = null;
@@ -1171,7 +1305,6 @@ public class MqttViewModel : ProtocolViewModelBase
             return;
 
         ApplyEditorResult(server, window);
-        SyncDefaultTopicFilters(server);
         Servers.Add(server);
         SelectedServer = server;
         SaveServers();
@@ -1208,7 +1341,6 @@ public class MqttViewModel : ProtocolViewModelBase
             await DisconnectServerAsync(server);
 
         ApplyEditorResult(server, window);
-        SyncDefaultTopicFilters(server);
         OnSelectedServerChanged();
         SaveServers();
     }
@@ -1245,35 +1377,13 @@ public class MqttViewModel : ProtocolViewModelBase
         server.ClientId = window.ResultClientId;
         server.DefaultModel = window.ResultModel;
         server.TopicTemplate = window.ResultTemplate;
+        server.DeviceIdPlaceholder = window.ResultDeviceIdPlaceholder;
+        server.Vars.Clear();
+        foreach (var (key, value) in window.ResultVars)
+            server.Vars[key] = value;
         server.TopicRules.Clear();
         foreach (var rule in window.ResultRules)
             server.TopicRules.Add(new MqttTopicRule { Name = rule.Name, IsDeviceUplink = rule.IsDeviceUplink });
-    }
-
-    /// <summary>
-    /// 按服务器默认型号重建一条通配订阅过滤器（如 /scb/+/#）；用户自定义主题保留不动。
-    /// 具体设备主题（uplink/downlink/join/ota 等）由默认主题规则生成，供设备主题下拉使用。
-    /// </summary>
-    private static void SyncDefaultTopicFilters(MqttServerInfo server)
-    {
-        foreach (var oldTopic in server.Topics.Where(t => t.IsDefaultRule).ToList())
-            server.Topics.Remove(oldTopic);
-
-        string filter = server.BuildModelFilter();
-        if (!server.Topics.Any(t => string.Equals(t.Topic, filter, StringComparison.Ordinal)))
-        {
-            string model = string.IsNullOrWhiteSpace(server.DefaultModel) ? "+" : server.DefaultModel;
-            server.Topics.Add(new MqttTopicInfo
-            {
-                Topic = filter,
-                ServerId = server.Id,
-                QoS = 0,
-                Description = Loc.T("型号 {0} · 全部主题", model),
-                IsDefaultRule = true
-            });
-        }
-
-        RecalculateCounts(server);
     }
 
     private static void RecalculateCounts(MqttServerInfo server)
@@ -1303,6 +1413,8 @@ public class MqttViewModel : ProtocolViewModelBase
         NewTopicText = string.Empty;
         TopicInputError = string.Empty;
         DeviceSearchOpen = false;
+        _deviceListTopic = null;
+        _topicMatchedDeviceIds = null;
         Topics.Clear();
         Devices.Clear();
 

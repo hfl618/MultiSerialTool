@@ -246,7 +246,7 @@ public sealed class MqttWorkspaceViewModel : ViewModelBase
                 sendTopic = device.DownlinkTopic;
                 foreach (var rule in server.TopicRules)
                 {
-                    string deviceTopic = server.BuildTopic(device, rule.Name);
+                    string deviceTopic = MqttViewModel.ResolveRuleTopic(server, device, rule);
                     DeviceTopicOptions.Add(new MqttDeviceTopicOption
                     {
                         Topic = deviceTopic,

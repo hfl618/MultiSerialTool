@@ -20,6 +20,8 @@ public partial class MqttDeviceEditorWindow : Window
     public string ResultDeviceId { get; private set; } = string.Empty;
     public string ResultName { get; private set; } = string.Empty;
     public string ResultModel { get; private set; } = string.Empty;
+    public string ResultUplinkTopic { get; private set; } = string.Empty;
+    public string ResultDownlinkTopic { get; private set; } = string.Empty;
     public MqttDeviceInfo? ResultRuleSource { get; private set; }
 
     public MqttDeviceEditorWindow(MqttServerInfo server, bool replay)
@@ -53,6 +55,9 @@ public partial class MqttDeviceEditorWindow : Window
 
     private void UpdateTypeHint()
     {
+        UplinkTopicInput.IsEnabled = !IsReplay;
+        DownlinkTopicInput.IsEnabled = !IsReplay;
+
         if (IsReplay)
         {
             IdLabel.Text = Loc.T("回放设备名称");
@@ -107,9 +112,37 @@ public partial class MqttDeviceEditorWindow : Window
             }
         }
 
+        string uplinkTopic = IsReplay ? string.Empty : UplinkTopicInput.Text.Trim();
+        if (uplinkTopic.Length > 0 && !MqttTopicFilter.TryValidate(uplinkTopic, out string uplinkError))
+        {
+            MessageBox.Show(this, uplinkError,
+                Loc.T("新增设备"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        string downlinkTopic = IsReplay ? string.Empty : DownlinkTopicInput.Text.Trim();
+        if (downlinkTopic.Length > 0)
+        {
+            if (!MqttTopicFilter.TryValidate(downlinkTopic, out string downlinkError))
+            {
+                MessageBox.Show(this, downlinkError,
+                    Loc.T("新增设备"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (downlinkTopic.Contains('+') || downlinkTopic.Contains('#'))
+            {
+                MessageBox.Show(this, Loc.T("下行主题不能包含通配符 + 或 #"),
+                    Loc.T("新增设备"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+        }
+
         ResultDeviceId = deviceId;
         ResultName = NameInput.Text.Trim();
         ResultModel = ModelInput.Text.Trim();
+        ResultUplinkTopic = uplinkTopic;
+        ResultDownlinkTopic = downlinkTopic;
         ResultRuleSource = (RuleSourceBox.SelectedItem as RuleSourceOption)?.Device;
         DialogResult = true;
     }

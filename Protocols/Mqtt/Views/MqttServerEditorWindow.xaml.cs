@@ -23,6 +23,8 @@ public partial class MqttServerEditorWindow : Window
     public string ResultClientId { get; private set; } = string.Empty;
     public string ResultModel { get; private set; } = string.Empty;
     public string ResultTemplate { get; private set; } = MqttDefaultTopics.DefaultTemplate;
+    public string ResultDeviceIdPlaceholder { get; private set; } = "deviceId";
+    public Dictionary<string, string> ResultVars { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyList<MqttTopicRule> ResultRules => _rules;
 
     public MqttServerEditorWindow(MqttServerInfo? source = null)
@@ -39,6 +41,8 @@ public partial class MqttServerEditorWindow : Window
             ClientIdInput.Text = source.ClientId;
             ModelInput.Text = source.DefaultModel;
             TemplateInput.Text = source.TopicTemplate;
+            DeviceIdPlaceholderInput.Text = source.DeviceIdPlaceholder;
+            VarsInput.Text = FormatVars(source.Vars);
             foreach (var rule in source.TopicRules)
             {
                 if (string.IsNullOrWhiteSpace(rule.Name))
@@ -52,6 +56,7 @@ public partial class MqttServerEditorWindow : Window
             HostInput.Text = "127.0.0.1";
             PortInput.Text = "1883";
             TemplateInput.Text = MqttDefaultTopics.DefaultTemplate;
+            DeviceIdPlaceholderInput.Text = "deviceId";
         }
 
         if (_rules.Count == 0)
@@ -95,10 +100,27 @@ public partial class MqttServerEditorWindow : Window
         }
 
         string template = TemplateInput.Text.Trim();
-        if (!template.Contains("{deviceId}") || !template.Contains("{topic}"))
+        if (!MqttServerInfo.TryValidateTemplate(template, out string templateError))
+        {
+            MessageBox.Show(this, templateError,
+                Loc.T("服务器设置"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        string deviceIdPlaceholder = DeviceIdPlaceholderInput.Text.Trim();
+        if (deviceIdPlaceholder.Length == 0)
+            deviceIdPlaceholder = "deviceId";
+        if (!MqttServerInfo.IsValidPlaceholderName(deviceIdPlaceholder))
         {
             MessageBox.Show(this,
-                Loc.T("主题模板必须包含 {deviceId} 和 {topic}"),
+                Loc.T("设备 ID 占位符名称只能包含字母、数字和下划线，且不能以数字开头"),
+                Loc.T("服务器设置"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!TryParseVars(VarsInput.Text, out Dictionary<string, string> vars, out string varsError))
+        {
+            MessageBox.Show(this, varsError,
                 Loc.T("服务器设置"), MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
@@ -108,10 +130,13 @@ public partial class MqttServerEditorWindow : Window
         foreach (var rule in _rules)
         {
             string ruleName = rule.Name.Trim();
-            if (ruleName.Length == 0 || ruleName.IndexOfAny(new[] { '/', '+', '#', ' ', '\t' }) >= 0)
+            bool invalid = ruleName.Length == 0
+                || ruleName.StartsWith('/') || ruleName.EndsWith('/') || ruleName.Contains("//")
+                || ruleName.IndexOfAny(new[] { '+', '#', ' ', '\t' }) >= 0;
+            if (invalid)
             {
                 MessageBox.Show(this,
-                    Loc.T("主题规则名不能为空，且不能包含 /、+、# 或空格"),
+                    Loc.T("主题规则名不能为空，不能包含 +、# 或空格，也不能以 / 开头、结尾或出现连续 /"),
                     Loc.T("服务器设置"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -135,11 +160,58 @@ public partial class MqttServerEditorWindow : Window
         ResultClientId = ClientIdInput.Text.Trim();
         ResultModel = ModelInput.Text.Trim();
         ResultTemplate = template;
+        ResultDeviceIdPlaceholder = deviceIdPlaceholder;
+        ResultVars = vars;
 
         _rules.Clear();
         foreach (var rule in normalized)
             _rules.Add(rule);
 
         DialogResult = true;
+    }
+
+    private static string FormatVars(Dictionary<string, string> vars)
+        => string.Join(Environment.NewLine, vars.Select(kv => $"{kv.Key}={kv.Value}"));
+
+    private static bool TryParseVars(string text, out Dictionary<string, string> vars, out string error)
+    {
+        vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        error = string.Empty;
+
+        foreach (string rawLine in (text ?? string.Empty).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0)
+                continue;
+
+            int eq = line.IndexOf('=');
+            if (eq <= 0)
+            {
+                error = Loc.T("主题变量格式应为 名称=值：{0}", line);
+                return false;
+            }
+
+            string key = line[..eq].Trim();
+            string value = line[(eq + 1)..].Trim();
+            if (!MqttServerInfo.IsValidPlaceholderName(key))
+            {
+                error = Loc.T("主题变量名称只能包含字母、数字和下划线，且不能以数字开头：{0}", key);
+                return false;
+            }
+
+            if (value.Length == 0 || value.IndexOfAny(new[] { '/', '+', '#', ' ', '\t' }) >= 0)
+            {
+                error = Loc.T("主题变量值不能为空，且不能包含 /、+、# 或空格：{0}", key);
+                return false;
+            }
+
+            if (!vars.TryAdd(key, value))
+            {
+                error = Loc.T("主题变量重复：{0}", key);
+                return false;
+            }
+        }
+
+        return true;
     }
 }

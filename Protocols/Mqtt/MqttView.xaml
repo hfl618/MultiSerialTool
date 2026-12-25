@@ -32,6 +32,7 @@
 
         <!-- 服务器/设备行：状态配色 + 紧凑行高；未选中深色描边、选中白色 2px 描边 -->
         <Style x:Key="StatusListItemStyle" TargetType="ListBoxItem">
+            <EventSetter Event="MouseDoubleClick" Handler="ServerItem_MouseDoubleClick"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Padding" Value="0"/>
@@ -186,10 +187,6 @@
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                      ItemContainerStyle="{StaticResource StatusListItemStyle}">
-                <ListBox.InputBindings>
-                    <MouseBinding MouseAction="LeftDoubleClick"
-                                  Command="{Binding ToggleConnectCommand}"/>
-                </ListBox.InputBindings>
                 <ListBox.ContextMenu>
                     <ContextMenu>
                         <MenuItem Header="{loc:Translate 新建服务器}"
@@ -352,7 +349,7 @@
                                  Command="{Binding ToggleDeviceSearchCommand}"/>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="{loc:Translate 连接设备}" Style="{StaticResource SectionHeaderText}"/>
-                    <TextBlock Text="{Binding Devices.Count, StringFormat='({0})'}" Style="{StaticResource SectionCountText}"/>
+                    <TextBlock Text="{Binding DevicesView.Count, StringFormat='({0})'}" Style="{StaticResource SectionCountText}"/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -430,7 +427,7 @@
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource EmptyTextStyle}">
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Devices.Count}" Value="0">
+                                    <DataTrigger Binding="{Binding DevicesView.Count}" Value="0">
                                         <Setter Property="Visibility" Value="Visible"/>
                                     </DataTrigger>
                                 </Style.Triggers>

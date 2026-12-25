@@ -15,6 +15,16 @@ namespace MultiSerialTool.Protocols.Mqtt
             InitializeComponent();
         }
 
+        private void ServerItem_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            if (DataContext is MqttViewModel vm &&
+                sender is ListBoxItem { DataContext: MqttServerInfo server })
+            {
+                e.Handled = true;
+                _ = vm.ToggleConnectAsync(server);
+            }
+        }
+
         private void DeviceSearchBox_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
             if (sender is System.Windows.Controls.TextBox box && box.IsVisible)

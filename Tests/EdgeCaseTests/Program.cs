@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -575,12 +576,181 @@ Check("Mqtt-快捷命令目标主题支持完整主题",
     fullTopic);
 Check("Mqtt-快捷命令未知主题规则名解析失败",
     !MqttViewModel.TryResolveTopic(cmdServer, cmdDevice, "unknown", out _), "unknown");
+var explicitDevice = new MqttDeviceInfo
+{
+    DeviceId = "dev1", Model = "scb",
+    UplinkTopic = "/custom/dev1/up", DownlinkTopic = "/custom/dev1/cmd"
+};
+bool downOk = MqttViewModel.TryResolveTopic(cmdServer, explicitDevice, "downlink", out string explicitDown);
+bool upOk = MqttViewModel.TryResolveTopic(cmdServer, explicitDevice, "uplink", out string explicitUp);
+bool eventOk = MqttViewModel.TryResolveTopic(cmdServer, explicitDevice, "event", out string templateEvent);
+Check("Mqtt-显式上下行主题优先于主题模板",
+    downOk && explicitDown == "/custom/dev1/cmd" &&
+    upOk && explicitUp == "/custom/dev1/up" &&
+    eventOk && templateEvent == "/scb/dev1/event",
+    $"{explicitDown} | {explicitUp} | {templateEvent}");
 Check("Mqtt-快捷命令空主题解析失败",
     !MqttViewModel.TryResolveTopic(cmdServer, cmdDevice, "  ", out _), "空白");
 Check("Mqtt-快捷命令应答主题通配匹配",
     MqttTopicFilter.Matches("/scb/dev1/+", "/scb/dev1/uplink") &&
     !MqttTopicFilter.Matches("/scb/dev1/uplink", "/scb/dev2/uplink"),
     "通配/精确应答主题");
+
+// ============================================================
+// 9b. MQTT 通用主题：任意占位符 / 设备 ID 占位符 / 显式主题映射
+// ============================================================
+Check("Mqtt模板-校验放宽不要求 deviceId 与 topic",
+    MqttServerInfo.TryValidateTemplate("/factory/{model}/telemetry", out string tvErr1) &&
+    tvErr1.Length == 0 &&
+    MqttServerInfo.TryValidateTemplate("/{productKey}/{deviceName}/thing/{topic}", out _),
+    "无 deviceId 模板合法");
+Check("Mqtt模板-拒绝空格通配符与未闭合花括号",
+    !MqttServerInfo.TryValidateTemplate("/a b/{deviceId}", out _) &&
+    !MqttServerInfo.TryValidateTemplate("/a/+/b", out _) &&
+    !MqttServerInfo.TryValidateTemplate("/a/#", out _) &&
+    !MqttServerInfo.TryValidateTemplate("/a/{deviceId", out _),
+    "非法模板被拒");
+
+var aliyunServer = new MqttServerInfo
+{
+    TopicTemplate = "/{productKey}/{deviceName}/thing/{topic}",
+    DeviceIdPlaceholder = "deviceName",
+    DefaultModel = "scb"
+};
+aliyunServer.Vars["productKey"] = "pk123";
+aliyunServer.TopicRules.Add(new MqttTopicRule { Name = "event/property/post", IsDeviceUplink = true });
+aliyunServer.TopicRules.Add(new MqttTopicRule { Name = "service/property/set", IsDeviceUplink = false });
+var aliyunDevice = new MqttDeviceInfo { DeviceId = "devA", Model = "scb" };
+
+Check("Mqtt模板-阿里云风格主题拼接",
+    aliyunServer.BuildTopic(aliyunDevice, "event/property/post")
+        == "/pk123/devA/thing/event/property/post",
+    aliyunServer.BuildTopic(aliyunDevice, "event/property/post"));
+Check("Mqtt模板-规则名含斜杠反向捕获",
+    aliyunServer.TryParseTopic("/pk123/devA/thing/event/property/post", out var aliyunCaptures) &&
+    aliyunCaptures["productKey"] == "pk123" &&
+    aliyunCaptures["deviceName"] == "devA" &&
+    aliyunCaptures["topic"] == "event/property/post" &&
+    aliyunServer.TryGetDeviceId(aliyunCaptures, out string aliyunId) &&
+    aliyunId == "devA",
+    string.Join(",", aliyunCaptures.Select(kv => $"{kv.Key}={kv.Value}")));
+Check("Mqtt模板-快捷命令解析多段规则名",
+    MqttViewModel.TryResolveTopic(aliyunServer, aliyunDevice, "service/property/set", out string aliyunDownlink) &&
+    aliyunDownlink == "/pk123/devA/thing/service/property/set",
+    aliyunDownlink);
+
+var repeatedServer = new MqttServerInfo { TopicTemplate = "/{deviceId}/x/{deviceId}" };
+Check("Mqtt模板-重复占位符拼接与回填一致",
+    repeatedServer.BuildTopic("", "dev1", "") == "/dev1/x/dev1" &&
+    repeatedServer.TryParseTopic("/dev1/x/dev1", out string repeatedModel, out string repeatedId, out _) &&
+    repeatedModel.Length == 0 && repeatedId == "dev1" &&
+    !repeatedServer.TryParseTopic("/dev1/x/dev2", out _, out _, out _),
+    "同名占位符必须相同");
+
+var noDeviceTemplateServer = new MqttServerInfo
+{
+    TopicTemplate = "/{model}/{topic}",
+    DefaultModel = "scb"
+};
+noDeviceTemplateServer.TopicRules.Add(new MqttTopicRule { Name = "telemetry", IsDeviceUplink = true });
+Check("Mqtt模板-无设备占位符不可从主题取设备 ID",
+    noDeviceTemplateServer.TryParseTopic("/scb/telemetry", out var noIdCaptures) &&
+    !noDeviceTemplateServer.TryGetDeviceId(noIdCaptures, out _),
+    string.Join(",", noIdCaptures.Select(kv => $"{kv.Key}={kv.Value}")));
+// 入站路由：手动设备显式上行过滤器优先，其次主题模板捕获，都取不到由调用方归默认设备
+var routeServer = new MqttServerInfo
+{
+    TopicTemplate = "/{model}/{deviceId}/{topic}",
+    DefaultModel = "scb"
+};
+var manualMapped = new MqttDeviceInfo
+{
+    DeviceId = "manual1", ServerId = routeServer.Id, Source = MqttDeviceInfo.SourceManual,
+    UplinkTopic = "/special/+/data"
+};
+var autoHolder = new MqttDeviceInfo
+{
+    DeviceId = "dev2", ServerId = routeServer.Id, Source = MqttDeviceInfo.SourceAuto,
+    UplinkTopic = "/scb/dev2/uplink"
+};
+routeServer.Devices.Add(manualMapped);
+routeServer.Devices.Add(autoHolder);
+var replayMapped = new MqttDeviceInfo
+{
+    DeviceId = "replay:r1", ServerId = routeServer.Id, Source = MqttDeviceInfo.SourceReplay,
+    UplinkTopic = "/special/+/data"
+};
+routeServer.Devices.Insert(0, replayMapped);
+Check("Mqtt路由-手动设备显式主题过滤器优先且回放设备不参与",
+    MqttViewModel.TryResolveMessageDevice(routeServer, "/special/abc/data", out var mappedDevice, out string mappedId, out _) &&
+    ReferenceEquals(mappedDevice, manualMapped) && mappedId == "manual1",
+    mappedId);
+Check("Mqtt路由-模板占位符捕获设备 ID",
+    MqttViewModel.TryResolveMessageDevice(routeServer, "/scb/dev2/event", out var captureDevice, out string captureId, out string captureModel) &&
+    captureDevice is null && captureId == "dev2" && captureModel == "scb",
+    $"{captureId}/{captureModel}");
+Check("Mqtt路由-无设备标识回落默认设备",
+    !MqttViewModel.TryResolveMessageDevice(noDeviceTemplateServer, "/scb/telemetry", out _, out string noId, out string noIdModel) &&
+    noId.Length == 0 && noIdModel == "scb",
+    $"id=\"{noId}\" model=\"{noIdModel}\"");
+Check("Mqtt路由-默认设备 ID 常量", MqttViewModel.DefaultDeviceId == "default", MqttViewModel.DefaultDeviceId);
+
+// 持久化往返：隔离临时文件，不碰用户真实 mqtt-servers.json
+string storeDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "MqttStoreTests_" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(storeDir);
+try
+{
+    string storePath = System.IO.Path.Combine(storeDir, "mqtt-servers.json");
+    var savedServer = new MqttServerInfo
+    {
+        Name = "aliyun",
+        Host = "broker.example.com",
+        Port = 1883,
+        DefaultModel = "scb",
+        TopicTemplate = "/{productKey}/{deviceName}/thing/{topic}",
+        DeviceIdPlaceholder = "deviceName"
+    };
+    savedServer.Vars["productKey"] = "pk123";
+    savedServer.TopicRules.Add(new MqttTopicRule { Name = "event/property/post", IsDeviceUplink = true });
+    savedServer.TopicRules.Add(new MqttTopicRule { Name = "service/property/set", IsDeviceUplink = false });
+    var savedDevice = new MqttDeviceInfo
+    {
+        DeviceId = "devA", Name = "设备A", ServerId = savedServer.Id, Model = "scb",
+        Source = MqttDeviceInfo.SourceManual,
+        UplinkTopic = "/custom/+/data",
+        DownlinkTopic = "/custom/devA/cmd"
+    };
+    savedServer.Devices.Add(savedDevice);
+
+    MqttServerStore.Save(new[] { savedServer }, savedServer.Id, storePath);
+    var (loadedServers, loadedSelectedId) = MqttServerStore.Load(storePath);
+    var loaded = loadedServers.FirstOrDefault();
+    Check("Mqtt存储-服务器变量与设备 ID 占位符往返",
+        loaded is not null &&
+        loaded.Id == savedServer.Id &&
+        loadedSelectedId == savedServer.Id &&
+        loaded.TopicTemplate == "/{productKey}/{deviceName}/thing/{topic}" &&
+        loaded.DeviceIdPlaceholder == "deviceName" &&
+        loaded.Vars["productKey"] == "pk123" &&
+        loaded.Vars.TryGetValue("PRODUCTKEY", out string? caseInsensitive) && caseInsensitive == "pk123" &&
+        loaded.TopicRules.Count == 2 &&
+        loaded.TopicRules[0].Name == "event/property/post" &&
+        loaded.TopicRules[0].IsDeviceUplink &&
+        !loaded.TopicRules[1].IsDeviceUplink,
+        loaded is null ? "未加载" : $"vars={loaded.Vars.Count} rules={loaded.TopicRules.Count}");
+    var loadedDevice = loaded?.Devices.FirstOrDefault();
+    Check("Mqtt存储-手动设备显式上下行主题往返",
+        loadedDevice is not null &&
+        loadedDevice.DeviceId == "devA" &&
+        loadedDevice.UplinkTopic == "/custom/+/data" &&
+        loadedDevice.DownlinkTopic == "/custom/devA/cmd" &&
+        loadedDevice.IsManual,
+        loadedDevice is null ? "无设备" : $"{loadedDevice.UplinkTopic} | {loadedDevice.DownlinkTopic}");
+}
+finally
+{
+    try { Directory.Delete(storeDir, recursive: true); } catch { }
+}
 
 var runtimeRule = new MqttCommandRule
 {

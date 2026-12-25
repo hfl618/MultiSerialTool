@@ -61,6 +61,18 @@ public sealed class MqttServerInfo : ViewModelBase
         set => SetProperty(ref _defaultModel, value ?? string.Empty);
     }
 
+    /// <summary>主题模板自定义变量（名称不区分大小写），如 productKey=abc123</summary>
+    public Dictionary<string, string> Vars { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private string _deviceIdPlaceholder = "deviceId";
+    /// <summary>主题模板中代表设备 ID 的占位符名称，默认 deviceId；可为任意占位符名如 deviceName</summary>
+    public string DeviceIdPlaceholder
+    {
+        get => _deviceIdPlaceholder;
+        set => SetProperty(ref _deviceIdPlaceholder,
+            string.IsNullOrWhiteSpace(value) ? "deviceId" : value.Trim());
+    }
+
     private string _username = string.Empty;
     /// <summary>MQTT 连接用户名，空表示不使用用户名认证</summary>
     public string Username
@@ -159,48 +171,122 @@ public sealed class MqttServerInfo : ViewModelBase
     /// <summary>当前服务器的消息池，服务器/主题/设备三个入口都从这里过滤</summary>
     public BoundedObservableCollection<MqttLogEntry> Messages { get; } = new(MaxMessages);
 
-    /// <summary>按主题模板生成指定型号设备的某个主题</summary>
+    private static readonly Regex PlaceholderRegex = new(@"\{([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.Compiled);
+
+    /// <summary>校验占位符名称：字母或下划线开头，只含字母、数字、下划线</summary>
+    public static bool IsValidPlaceholderName(string? name)
+        => !string.IsNullOrEmpty(name) && Regex.IsMatch(name, "^[A-Za-z_][A-Za-z0-9_]*$");
+
+    /// <summary>
+    /// 校验主题模板：非空、花括号配对、占位符名合法、字面量不含空白与 + / #。
+    /// 不要求必须包含 deviceId 或 topic。
+    /// </summary>
+    public static bool TryValidateTemplate(string? template, out string error)
+    {
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(template))
+        {
+            error = Loc.T("主题模板不能为空");
+            return false;
+        }
+
+        string text = template.Trim();
+        int index = 0;
+        while (index < text.Length)
+        {
+            char c = text[index];
+            if (c == '{')
+            {
+                int close = text.IndexOf('}', index + 1);
+                if (close < 0)
+                {
+                    error = Loc.T("主题模板花括号未闭合");
+                    return false;
+                }
+
+                string name = text[(index + 1)..close];
+                if (!IsValidPlaceholderName(name))
+                {
+                    error = Loc.T("占位符名称只能包含字母、数字和下划线，且不能以数字开头：{0}", name);
+                    return false;
+                }
+
+                index = close + 1;
+            }
+            else if (c == '}')
+            {
+                error = Loc.T("主题模板花括号未闭合");
+                return false;
+            }
+            else
+            {
+                if (char.IsWhiteSpace(c))
+                {
+                    error = Loc.T("主题模板不能包含空格");
+                    return false;
+                }
+
+                if (c is '+' or '#')
+                {
+                    error = Loc.T("主题模板字面量不能包含 + 或 #");
+                    return false;
+                }
+
+                index++;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>按主题模板生成指定型号设备的某个主题；未解析的占位符替换为空</summary>
     public string BuildTopic(string? model, string deviceId, string topicName)
     {
         string resolvedModel = !string.IsNullOrWhiteSpace(model) ? model : DefaultModel;
-        return TopicTemplate
-            .Replace("{model}", resolvedModel)
-            .Replace("{deviceId}", deviceId)
-            .Replace("{topic}", topicName);
+        return PlaceholderRegex.Replace(TopicTemplate, match =>
+            ResolvePlaceholder(match.Groups[1].Value, resolvedModel, deviceId, topicName));
+    }
+
+    private string ResolvePlaceholder(string name, string resolvedModel, string deviceId, string topicName)
+    {
+        if (string.Equals(name, "model", StringComparison.OrdinalIgnoreCase))
+            return resolvedModel;
+        if (string.Equals(name, "deviceId", StringComparison.OrdinalIgnoreCase))
+            return deviceId;
+        if (string.Equals(name, DeviceIdPlaceholder, StringComparison.OrdinalIgnoreCase))
+            return deviceId;
+        if (string.Equals(name, "topic", StringComparison.OrdinalIgnoreCase))
+            return topicName;
+        return Vars.TryGetValue(name, out string? value) ? value : string.Empty;
     }
 
     /// <summary>按设备自身型号与设备 ID 生成主题</summary>
     public string BuildTopic(MqttDeviceInfo device, string topicName)
         => BuildTopic(device.Model, device.DeviceId, topicName);
 
-    /// <summary>按型号生成一条通配订阅过滤器，如 /scb/+/#；未设置默认型号时型号段用 + 通配</summary>
-    public string BuildModelFilter()
+    /// <summary>把实际主题按主题模板反向拆成各占位符捕获值，同名占位符必须内容一致</summary>
+    public bool TryParseTopic(string topic, out Dictionary<string, string> captures)
     {
-        string model = string.IsNullOrWhiteSpace(DefaultModel) ? "+" : DefaultModel;
-        return TopicTemplate
-            .Replace("{model}", model)
-            .Replace("{deviceId}", "+")
-            .Replace("{topic}", "#");
-    }
-
-    /// <summary>把实际主题按主题模板反向拆出型号、设备 ID 与主题名；不匹配返回 false</summary>
-    public bool TryParseTopic(string topic, out string model, out string deviceId, out string topicName)
-    {
-        model = string.Empty;
-        deviceId = string.Empty;
-        topicName = string.Empty;
-
+        captures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrEmpty(topic) || string.IsNullOrWhiteSpace(TopicTemplate))
             return false;
 
         string template = TopicTemplate.Trim();
         var pattern = new StringBuilder("^");
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var groups = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int index = 0;
 
         while (index < template.Length)
         {
             int open = template.IndexOf('{', index);
+            int strayClose = template.IndexOf('}', index);
+            if (strayClose >= 0 && (open < 0 || strayClose < open))
+            {
+                pattern.Append(Regex.Escape(template[index..(strayClose + 1)]));
+                index = strayClose + 1;
+                continue;
+            }
+
             if (open < 0)
             {
                 pattern.Append(Regex.Escape(template[index..]));
@@ -218,11 +304,24 @@ public sealed class MqttServerInfo : ViewModelBase
             }
 
             string placeholder = template[(open + 1)..close];
-            string? group = placeholder is "model" or "deviceId" or "topic" ? placeholder : null;
-            if (group is null || !seen.Add(group))
+            if (!IsValidPlaceholderName(placeholder))
+            {
                 pattern.Append(Regex.Escape(template[open..(close + 1)]));
+            }
+            else if (groups.TryGetValue(placeholder, out int existing))
+            {
+                pattern.Append($@"\k<g{existing}>");
+            }
             else
-                pattern.Append($"(?<{group}>[^/]+)");
+            {
+                int id = groups.Count;
+                groups[placeholder] = id;
+                // topic 允许包含 /（规则名可以是多段路径），其余占位符只匹配单层
+                string body = string.Equals(placeholder, "topic", StringComparison.OrdinalIgnoreCase)
+                    ? ".+?"
+                    : "[^/]+";
+                pattern.Append($"(?<g{id}>{body})");
+            }
 
             index = close + 1;
         }
@@ -230,12 +329,51 @@ public sealed class MqttServerInfo : ViewModelBase
         pattern.Append('$');
 
         Match match = Regex.Match(topic, pattern.ToString());
-        if (!match.Success || !match.Groups["deviceId"].Success)
+        if (!match.Success)
             return false;
 
-        model = match.Groups["model"].Success ? match.Groups["model"].Value : string.Empty;
-        deviceId = match.Groups["deviceId"].Value;
-        topicName = match.Groups["topic"].Success ? match.Groups["topic"].Value : string.Empty;
+        foreach (var (name, id) in groups)
+            captures[name] = match.Groups[$"g{id}"].Value;
+        return true;
+    }
+
+    /// <summary>从捕获结果取设备 ID：优先 DeviceIdPlaceholder 指定占位符，回退 deviceId</summary>
+    public bool TryGetDeviceId(IReadOnlyDictionary<string, string> captures, out string deviceId)
+    {
+        deviceId = string.Empty;
+        string key = string.IsNullOrWhiteSpace(DeviceIdPlaceholder) ? "deviceId" : DeviceIdPlaceholder;
+        if (captures.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value))
+        {
+            deviceId = value;
+            return true;
+        }
+
+        if (!string.Equals(key, "deviceId", StringComparison.OrdinalIgnoreCase) &&
+            captures.TryGetValue("deviceId", out string? fallback) && !string.IsNullOrWhiteSpace(fallback))
+        {
+            deviceId = fallback;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>兼容旧调用：拆出型号、设备 ID 与主题名</summary>
+    public bool TryParseTopic(string topic, out string model, out string deviceId, out string topicName)
+    {
+        model = string.Empty;
+        deviceId = string.Empty;
+        topicName = string.Empty;
+        if (!TryParseTopic(topic, out Dictionary<string, string> captures))
+            return false;
+
+        if (captures.TryGetValue("model", out string? parsedModel))
+            model = parsedModel;
+        TryGetDeviceId(captures, out deviceId);
+        if (deviceId.Length == 0 && captures.TryGetValue("deviceId", out string? fallbackId))
+            deviceId = fallbackId;
+        if (captures.TryGetValue("topic", out string? parsedTopic))
+            topicName = parsedTopic;
         return true;
     }
 }

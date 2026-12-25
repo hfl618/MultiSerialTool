@@ -25,6 +25,8 @@ public sealed class MqttServerRecord
     public string ClientId { get; set; } = string.Empty;
     public string DefaultModel { get; set; } = string.Empty;
     public string TopicTemplate { get; set; } = MqttDefaultTopics.DefaultTemplate;
+    public string DeviceIdPlaceholder { get; set; } = "deviceId";
+    public Dictionary<string, string>? Vars { get; set; }
     public string LastSendTopic { get; set; } = string.Empty;
     public List<MqttTopicRuleRecord> TopicRules { get; set; } = new();
     public List<MqttTopicRecord> Topics { get; set; } = new();
@@ -38,6 +40,8 @@ public sealed class MqttDeviceRecord
     public string DeviceId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Model { get; set; } = string.Empty;
+    public string UplinkTopic { get; set; } = string.Empty;
+    public string DownlinkTopic { get; set; } = string.Empty;
 }
 
 public sealed class MqttTopicRuleRecord
@@ -62,9 +66,9 @@ public static class MqttServerStore
 {
     private const string ProtectedPrefix = "dpapi:";
 
-    public static (List<MqttServerInfo> Servers, string? SelectedServerId) Load()
+    public static (List<MqttServerInfo> Servers, string? SelectedServerId) Load(string? path = null)
     {
-        var file = JsonFile.Load(AppPaths.MqttServersFile, () => new MqttServerFile());
+        var file = JsonFile.Load(path ?? AppPaths.MqttServersFile, () => new MqttServerFile());
         var servers = new List<MqttServerInfo>();
 
         foreach (var record in file.Servers ?? new List<MqttServerRecord>())
@@ -85,8 +89,18 @@ public static class MqttServerStore
                 TopicTemplate = string.IsNullOrWhiteSpace(record.TopicTemplate)
                     ? MqttDefaultTopics.DefaultTemplate
                     : record.TopicTemplate,
+                DeviceIdPlaceholder = string.IsNullOrWhiteSpace(record.DeviceIdPlaceholder)
+                    ? "deviceId"
+                    : record.DeviceIdPlaceholder,
                 LastSendTopic = record.LastSendTopic ?? string.Empty
             };
+
+            foreach (var (key, value) in record.Vars ?? new Dictionary<string, string>())
+            {
+                if (string.IsNullOrWhiteSpace(key))
+                    continue;
+                server.Vars[key.Trim()] = value ?? string.Empty;
+            }
 
             foreach (var rule in record.TopicRules ?? new List<MqttTopicRuleRecord>())
             {
@@ -103,15 +117,15 @@ public static class MqttServerStore
 
             foreach (var topic in record.Topics ?? new List<MqttTopicRecord>())
             {
-                if (string.IsNullOrWhiteSpace(topic.Topic))
+                // 旧版本自动生成的主题规则订阅过滤器不再保留
+                if (string.IsNullOrWhiteSpace(topic.Topic) || topic.IsDefaultRule)
                     continue;
                 server.Topics.Add(new MqttTopicInfo
                 {
                     Topic = topic.Topic,
                     ServerId = server.Id,
                     QoS = Math.Clamp(topic.QoS, 0, 2),
-                    Description = topic.Description ?? string.Empty,
-                    IsDefaultRule = topic.IsDefaultRule
+                    Description = topic.Description ?? string.Empty
                 });
             }
 
@@ -131,8 +145,12 @@ public static class MqttServerStore
                     Model = savedDevice.Model ?? string.Empty,
                     Source = MqttDeviceInfo.SourceManual
                 };
-                device.UplinkTopic = server.BuildTopic(device, "uplink");
-                device.DownlinkTopic = server.BuildTopic(device, "downlink");
+                device.UplinkTopic = string.IsNullOrWhiteSpace(savedDevice.UplinkTopic)
+                    ? server.BuildTopic(device, "uplink")
+                    : savedDevice.UplinkTopic;
+                device.DownlinkTopic = string.IsNullOrWhiteSpace(savedDevice.DownlinkTopic)
+                    ? server.BuildTopic(device, "downlink")
+                    : savedDevice.DownlinkTopic;
                 server.Devices.Add(device);
             }
 
@@ -142,7 +160,7 @@ public static class MqttServerStore
         return (servers, file.SelectedServerId);
     }
 
-    public static void Save(IEnumerable<MqttServerInfo> servers, string? selectedServerId)
+    public static void Save(IEnumerable<MqttServerInfo> servers, string? selectedServerId, string? path = null)
     {
         var file = new MqttServerFile { SelectedServerId = selectedServerId };
 
@@ -159,6 +177,10 @@ public static class MqttServerStore
                 ClientId = server.ClientId,
                 DefaultModel = server.DefaultModel,
                 TopicTemplate = server.TopicTemplate,
+                DeviceIdPlaceholder = server.DeviceIdPlaceholder,
+                Vars = server.Vars.Count > 0
+                    ? new Dictionary<string, string>(server.Vars, StringComparer.OrdinalIgnoreCase)
+                    : null,
                 LastSendTopic = server.LastSendTopic
             };
 
@@ -171,8 +193,7 @@ public static class MqttServerStore
                 {
                     Topic = topic.Topic,
                     QoS = topic.QoS,
-                    Description = topic.Description,
-                    IsDefaultRule = topic.IsDefaultRule
+                    Description = topic.Description
                 });
             }
 
@@ -182,14 +203,16 @@ public static class MqttServerStore
                 {
                     DeviceId = device.DeviceId,
                     Name = device.Name,
-                    Model = device.Model
+                    Model = device.Model,
+                    UplinkTopic = device.UplinkTopic,
+                    DownlinkTopic = device.DownlinkTopic
                 });
             }
 
             file.Servers.Add(record);
         }
 
-        JsonFile.Save(AppPaths.MqttServersFile, file);
+        JsonFile.Save(path ?? AppPaths.MqttServersFile, file);
     }
 
     private static string Protect(string plain)
