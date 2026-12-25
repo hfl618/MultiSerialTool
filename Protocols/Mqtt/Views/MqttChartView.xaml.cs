@@ -485,6 +485,11 @@ namespace MultiSerialTool.Protocols.Mqtt
                     _recordTable.Columns.Add("时间", typeof(DateTime));
                 }
 
+                // 记录合并前的页签锚点，用于确定需要回补历史的字段
+                var previousAnchors = _tabs.ToDictionary(
+                    t => t.TabName, t => t.AnchorRegex?.ToString(), StringComparer.Ordinal);
+                var affectedColumns = new HashSet<string>(StringComparer.Ordinal);
+
                 int addedTabs = 0;
                 int addedFields = 0;
                 // 记录本次粘贴框中页签的最新顺序（去重），用于末尾重排
@@ -503,8 +508,11 @@ namespace MultiSerialTool.Protocols.Mqtt
 
                     if (runtime is null)
                     {
-                        // 全新页签：整体创建（含其全部字段）
-                        _tabs.Add(BuildTab(seg));
+                        // 全新页签：整体创建（含其全部字段），全部字段需要按历史归组回补
+                        var built = BuildTab(seg);
+                        _tabs.Add(built);
+                        foreach (var field in built.Fields)
+                            affectedColumns.Add(field.Column);
                         addedTabs++;
                         continue;
                     }
@@ -523,6 +531,11 @@ namespace MultiSerialTool.Protocols.Mqtt
                         {
                             // 同名图例在新规则里重新定义了取值字段：更新正则以新规则为准，
                             // 否则旧字段正则（尤其页签锚点）不匹配新日志，整页签无数据
+                            if (!string.Equals(existing.ValueRegex.ToString(),
+                                    rule.ValueRegex.ToString(), StringComparison.Ordinal))
+                            {
+                                affectedColumns.Add(column);
+                            }
                             existing.ValueRegex = rule.ValueRegex;
                             ruleBindings[column] = existing;
                             continue;
@@ -545,6 +558,7 @@ namespace MultiSerialTool.Protocols.Mqtt
                         if (!_recordTable.Columns.Contains(column))
                             _recordTable.Columns.Add(column, typeof(double));
 
+                        affectedColumns.Add(column);
                         addedFields++;
                     }
 
@@ -556,6 +570,18 @@ namespace MultiSerialTool.Protocols.Mqtt
                     ApplyAxes(runtime);
                 }
 
+                // 页签锚点变化会让该页签所有字段重新匹配，整页签都需要回补
+                foreach (var runtime in _tabs)
+                {
+                    if (previousAnchors.TryGetValue(runtime.TabName, out var oldAnchor)
+                        && !string.Equals(oldAnchor, runtime.AnchorRegex?.ToString(),
+                            StringComparison.Ordinal))
+                    {
+                        foreach (var field in runtime.Fields)
+                            affectedColumns.Add(field.Column);
+                    }
+                }
+
                 // 重新绑定让 DataGrid 为运行时新增的列生成视图列（AutoGenerateColumns
                 // 仅在首次绑定生效），数据仍在同一 DataTable，不丢失
                 RefreshRecordGrid();
@@ -563,8 +589,12 @@ namespace MultiSerialTool.Protocols.Mqtt
 
                 BindViewModel(DataContext as MqttWorkspaceViewModel);
 
+                // 规则生效后立刻重放已有归组：首次解析全量回放，增量合并只回补受影响字段
+                var groups = _chartDevice?.LogGroups ?? _vm?.ChartLogGroups;
                 if (firstParse)
-                    Replay(_chartDevice?.LogGroups ?? _vm?.ChartLogGroups);
+                    Replay(groups);
+                else if (affectedColumns.Count > 0)
+                    BackfillHistory(groups, affectedColumns);
 
                 // 按新规则顺序重排页签（仅移动排列，不重建、不影响任何数据）
                 ReorderTabs(preferredNames);
@@ -1565,34 +1595,7 @@ namespace MultiSerialTool.Protocols.Mqtt
                 foreach (var (column, value) in MatchValues(tab.AnchorRegex, fields, group.CombinedText))
                 {
                     var field = tab.Fields.First(f => f.Column == column);
-                    var series = field.Segments[^1];
-
-                    if (field.LastTime is DateTime lastTime)
-                    {
-                        double gap = (group.Time - lastTime).TotalSeconds;
-                        if (gap > GapLimit(field))
-                        {
-                            // 长时间没有上报：另起一段曲线，不让样条跨越空档画出虚假走势
-                            var previousAxis = series.AxisY;
-                            series = CreateSeries(field.Legend, field.ColorIndex, showInLegend: false);
-                            if (tab.Chart?.Diagram is XYDiagram2D diagram)
-                                diagram.Series.Add(series);
-                            series.AxisY = previousAxis;
-                            field.Segments.Add(series);
-                        }
-                        else if (gap > 0)
-                        {
-                            field.GapSamples.Add(gap);
-                            if (field.GapSamples.Count > 12)
-                                field.GapSamples.RemoveAt(0);
-                        }
-                    }
-
-                    field.LastTime = group.Time;
-                    AppendPoint(field, series, group.Time, value);
-                    field.HasData = true;
-                    field.Min = Math.Min(field.Min, value);
-                    field.Max = Math.Max(field.Max, value);
+                    ApplyFieldValue(tab, field, group.Time, value);
 
                     row ??= _recordTable.NewRow();
                     row["时间"] = group.Time;
@@ -1608,6 +1611,175 @@ namespace MultiSerialTool.Protocols.Mqtt
                 _recordTable.Rows.Add(row);
                 TrimRecordTable();
             }
+        }
+
+        // 单字段落点：断档另起曲线段、维护原始点与量程统计，
+        // 实时接收与历史回补共用同一套逻辑，保证回补结果与实时一致
+        private void ApplyFieldValue(TabRuntime tab, FieldBinding field, DateTime time, double value)
+        {
+            var series = field.Segments[^1];
+
+            if (field.LastTime is DateTime lastTime)
+            {
+                double gap = (time - lastTime).TotalSeconds;
+                if (gap > GapLimit(field))
+                {
+                    // 长时间没有上报：另起一段曲线，不让样条跨越空档画出虚假走势
+                    var previousAxis = series.AxisY;
+                    series = CreateSeries(field.Legend, field.ColorIndex, showInLegend: false);
+                    if (tab.Chart?.Diagram is XYDiagram2D diagram)
+                        diagram.Series.Add(series);
+                    series.AxisY = previousAxis;
+                    field.Segments.Add(series);
+                }
+                else if (gap > 0)
+                {
+                    field.GapSamples.Add(gap);
+                    if (field.GapSamples.Count > 12)
+                        field.GapSamples.RemoveAt(0);
+                }
+            }
+
+            field.LastTime = time;
+            AppendPoint(field, series, time, value);
+            field.HasData = true;
+            field.Min = Math.Min(field.Min, value);
+            field.Max = Math.Max(field.Max, value);
+        }
+
+        // 增量历史回补：只重算受规则变更影响的字段，已有字段的曲线与记录不动，避免重复点
+        private void BackfillHistory(object? groups, HashSet<string> affectedColumns)
+        {
+            if (groups is not IEnumerable<ReportGroup> reportGroups || affectedColumns.Count == 0)
+                return;
+
+            _pendingGroups.Clear();
+            _groupPumpTimer.Stop();
+
+            var affectedTabs = new HashSet<TabRuntime>();
+            foreach (var tab in _tabs)
+            {
+                foreach (var field in tab.Fields)
+                {
+                    if (!affectedColumns.Contains(field.Column))
+                        continue;
+
+                    ResetField(tab, field);
+                    affectedTabs.Add(tab);
+                }
+            }
+
+            // 受影响列先清空：命中新规则的组再写回，未命中的保持空值
+            foreach (var column in affectedColumns)
+            {
+                if (!_recordTable.Columns.Contains(column))
+                    continue;
+                foreach (DataRow row in _recordTable.Rows)
+                    row[column] = DBNull.Value;
+            }
+
+            // 已有记录行按时间排队，回补时把新值写回原来的组所在行
+            var rowsByTime = new Dictionary<DateTime, Queue<DataRow>>();
+            foreach (DataRow row in _recordTable.Rows)
+            {
+                if (row["时间"] is not DateTime time)
+                    continue;
+                if (!rowsByTime.TryGetValue(time, out var queue))
+                    rowsByTime[time] = queue = new Queue<DataRow>();
+                queue.Enqueue(row);
+            }
+
+            foreach (var group in reportGroups)
+            {
+                DataRow? existingRow = null;
+                if (rowsByTime.TryGetValue(group.Time, out var queue) && queue.Count > 0)
+                    existingRow = queue.Dequeue();
+
+                DataRow? newRow = null;
+                foreach (var tab in _tabs)
+                {
+                    if (tab.AnchorRegex is null)
+                        continue;
+
+                    var fields = tab.Fields
+                        .Select(f => (Column: f.Column, Regex: f.ValueRegex))
+                        .ToList();
+
+                    foreach (var (column, value) in MatchValues(tab.AnchorRegex, fields, group.CombinedText))
+                    {
+                        if (affectedColumns.Contains(column))
+                        {
+                            var field = tab.Fields.First(f => f.Column == column);
+                            ApplyFieldValue(tab, field, group.Time, value);
+                        }
+
+                        if (existingRow is not null)
+                        {
+                            if (affectedColumns.Contains(column))
+                                existingRow[column] = value;
+                        }
+                        else
+                        {
+                            newRow ??= _recordTable.NewRow();
+                            newRow["时间"] = group.Time;
+                            newRow[column] = value;
+                        }
+                    }
+                }
+
+                if (existingRow is null && newRow is not null)
+                    InsertRecordRow(newRow, group.Time);
+            }
+
+            foreach (var tab in affectedTabs)
+                ApplyAxes(tab);
+
+            TrimRecordTable();
+            RefreshRecordGrid();
+        }
+
+        // 重置单个字段：移除旧曲线段与原始点，恢复为一条空曲线，等待按新规则回补
+        private void ResetField(TabRuntime tab, FieldBinding field)
+        {
+            if (tab.Chart?.Diagram is XYDiagram2D diagram)
+            {
+                foreach (var series in field.Segments)
+                    diagram.Series.Remove(series);
+            }
+
+            field.Segments.Clear();
+            field.RawPoints.Clear();
+            field.GapSamples.Clear();
+            field.LastTime = null;
+            field.HasData = false;
+            field.Min = double.MaxValue;
+            field.Max = double.MinValue;
+
+            var fresh = CreateSeries(field.Legend, field.ColorIndex);
+            if (tab.Chart?.Diagram is XYDiagram2D freshDiagram)
+            {
+                freshDiagram.Series.Add(fresh);
+                if (field.Axis is not null && field.Axis.Visible == true)
+                    fresh.AxisY = field.Axis;
+            }
+            field.Segments.Add(fresh);
+        }
+
+        // 按时间顺序插入新记录行，保持记录表与曲线的时间顺序一致
+        private void InsertRecordRow(DataRow row, DateTime time)
+        {
+            int index = _recordTable.Rows.Count;
+            while (index > 0
+                   && _recordTable.Rows[index - 1]["时间"] is DateTime prev
+                   && prev > time)
+            {
+                index--;
+            }
+
+            if (index >= _recordTable.Rows.Count)
+                _recordTable.Rows.Add(row);
+            else
+                _recordTable.Rows.InsertAt(row, index);
         }
 
         /// <summary>记录表行数超限时批量丢弃最旧记录，避免长时间运行无限增长</summary>

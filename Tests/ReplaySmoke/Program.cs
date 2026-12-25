@@ -335,6 +335,33 @@ internal static class Program
                   GetChartPointCount(chart2View) == 14,
                   $"points={GetChartPointCount(chart2View)}");
 
+            // 追加解析新增字段：只回补新字段，已有字段点数不变（不重复画点）
+            CloseDialogWhenShown("追加解析");
+            paste2.Text =
+                "-----chart1 n=\"光伏板\"\nSolar voltage={光伏板电压:%.2f} current={光伏板电流:%.2f} power={光伏板功率:%.2f} current offset={电流偏置:%.3f} pwm={PWM:%.2f} power={功率副本:%.2f}\n" +
+                "-----chart2 n=\"电池组\"\nBattery voltage={电池电压:%.2f} current={电池电流:%.2f} capacity={电量:%d} mode={模式:%d}\n" +
+                "-----chart3 n=\"LED\"\nLED voltage={LED电压:%.2f} current={LED电流:%.2f} power={LED功率:%.2f} energy={能量:%.2f}\n" +
+                "-----chart4 n=\"状态\"\nMode={模式:%d}\n";
+            merge.Invoke(chart2View, null);
+            var recordTable = (System.Data.DataTable)typeof(ChartView)
+                .GetField("_recordTable", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(chart2View)!;
+            int copyFilled = recordTable.Rows.Cast<System.Data.DataRow>()
+                .Count(r => r["光伏板.功率副本"] != DBNull.Value);
+            Check("追加新字段按历史归组回补且旧字段不重复",
+                  GetChartPointCount(chart2View) == 15 && copyFilled == 1,
+                  $"points={GetChartPointCount(chart2View)} copy={copyFilled}");
+
+            // 未开启规则时已有历史归组：首次追加解析直接回放到图表，不等下一条数据
+            CloseDialogWhenShown("追加解析");
+            var freshChartView = new ChartView { DataContext = workspace };
+            var freshPaste = (TextBox)freshChartView.FindName("PasteBox")!;
+            freshPaste.Text = "Voltage={电压:%.2f} Current={电流:%.2f}\n";
+            merge.Invoke(freshChartView, null);
+            Check("首次追加解析立即回放已有历史归组",
+                  GetChartPointCount(freshChartView) == 10,
+                  $"points={GetChartPointCount(freshChartView)}");
+
             // 大批量：贴近真实 3379 行、跨度近 16 小时的 TXT 记录
             string big = Path.Combine(root, "big.txt");
             var builder = new StringBuilder();
