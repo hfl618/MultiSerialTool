@@ -36,9 +36,14 @@ public static class ExportHistoryStore
     /// <summary>保留的历史条数上限，超出丢弃最旧的记录</summary>
     private const int MaxRecords = 500;
 
+    /// <summary>挂起的变更合并落盘的最小间隔，避免每次开关文件都整份重写历史 JSON</summary>
+    private const int SaveDebounceMs = 500;
+
     private static readonly object Sync = new();
 
     private static List<ExportRecord>? _records;
+    private static bool _dirty;
+    private static long _lastSaveTick;
 
     /// <summary>开始一次导出记录（打开文件后首次写入时调用）</summary>
     public static ExportRecord Begin(string deviceKey, string deviceName, string filePath)
@@ -57,7 +62,7 @@ public static class ExportHistoryStore
             records.Insert(0, record);
             if (records.Count > MaxRecords)
                 records.RemoveRange(MaxRecords, records.Count - MaxRecords);
-            Save(records);
+            _dirty = true;
         }
 
         return record;
@@ -71,7 +76,26 @@ public static class ExportHistoryStore
             record.EndTime = DateTime.Now;
             record.Lines = lines;
             record.Bytes = bytes;
-            Save(Records());
+            _dirty = true;
+        }
+    }
+
+    /// <summary>
+    /// 把挂起的导出历史变更落盘：默认按 SaveDebounceMs 节流，force 立即写。
+    /// 由实时写入线程周期调用，关闭全部文件时传 force 统一结算。
+    /// </summary>
+    public static void FlushPending(bool force = false)
+    {
+        lock (Sync)
+        {
+            if (!_dirty)
+                return;
+
+            long now = Environment.TickCount64;
+            if (!force && now - _lastSaveTick < SaveDebounceMs)
+                return;
+
+            SaveNowLocked(Records());
         }
     }
 
@@ -125,7 +149,7 @@ public static class ExportHistoryStore
             }
 
             if (removed > 0)
-                Save(records);
+                SaveNowLocked(records);
 
             return (removed, deleted);
         }
@@ -144,13 +168,20 @@ public static class ExportHistoryStore
             var list = Records();
             var removed = list.RemoveAll(r => targets.Contains((r.DeviceKey, r.FilePath, r.StartTime)));
             if (removed > 0)
-                Save(list);
+                SaveNowLocked(list);
             return removed;
         }
     }
 
     private static List<ExportRecord> Records() =>
         _records ??= JsonFile.Load(AppPaths.ExportHistoryFile, () => new List<ExportRecord>());
+
+    private static void SaveNowLocked(List<ExportRecord> records)
+    {
+        _dirty = false;
+        _lastSaveTick = Environment.TickCount64;
+        Save(records);
+    }
 
     private static void Save(List<ExportRecord> records) =>
         JsonFile.Save(AppPaths.ExportHistoryFile, records);

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>MqttReplayTests</AssemblyName>
+    <MainBinDir Condition="'$(MainBinDir)' == ''">..\..\bin\Debug\net9.0-windows</MainBinDir>
+  </PropertyGroup>
+
+  <!-- 与 LoopbackTest 一致：dll 引用避免 ProjectReference 触发 CS0579；改主项目后先构建主项目 -->
+  <ItemGroup>
+    <Reference Include="MultiSerialTool-hfl">
+      <HintPath>$(MainBinDir)\MultiSerialTool-hfl.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+</Project>

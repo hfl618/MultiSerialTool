@@ -305,43 +305,108 @@ public sealed class MqttWorkspaceViewModel : ViewModelBase
 
         foreach (var device in server.Devices)
         {
-            string chartKey = $"mqtt:{server.Id}:{device.DeviceId}";
-            var rules = MqttRuleStore.Load(server, device).Charts
-                ?.Where(r => r.Fields is { Count: > 0 })
-                .ToList() ?? new List<MqttChartRule>();
-            if (rules.Count > 0)
-                _chartRulesByDevice[chartKey] = rules;
-
-            var chartDevice = new MqttChartDevice
-            {
-                ChartKey = chartKey,
-                ServerId = server.Id,
-                DeviceId = device.DeviceId,
-                DisplayName = device.DeviceId,
-                RuleText = rules.Count > 0 ? MqttPayloadParser.BuildRuleText(rules) : string.Empty
-            };
-
-            foreach (var entry in server.Messages
-                         .Where(m => !m.IsTx &&
-                                     string.Equals(m.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase))
-                         .OrderBy(m => m.Time))
-            {
-                var group = BuildChartGroup(server, entry, rules);
-                if (group is not null)
-                    chartDevice.LogGroups.Add(group);
-            }
-
+            var rules = LoadChartRules(server, device);
+            var chartDevice = CreateChartDevice(server, device, rules);
+            AppendChartHistory(server, chartDevice, device.DeviceId, rules);
             AvailableDevices.Add(chartDevice);
         }
 
         string? wantedKey = preferredChartKey ??
             (_owner.SelectedDevice is { } selected
-                ? $"mqtt:{server.Id}:{selected.DeviceId}"
+                ? BuildChartKey(server, selected.DeviceId)
                 : previousKey);
 
         ChartSelectedDevice =
             AvailableDevices.FirstOrDefault(d => string.Equals(d.ChartKey, wantedKey, StringComparison.Ordinal))
             ?? AvailableDevices.FirstOrDefault();
+    }
+
+    /// <summary>
+    /// 新发现设备时只增量补建该设备的图表数据源：仅读取该设备的规则文件并回放它的历史消息，
+    /// 不在每条新设备消息到达时重建全部设备、重复读取所有规则文件。
+    /// </summary>
+    public void AddChartDevice(MqttServerInfo server, MqttDeviceInfo device)
+    {
+        if (!ReferenceEquals(server, _owner.SelectedServer))
+            return;
+
+        string chartKey = BuildChartKey(server, device.DeviceId);
+        if (FindChartDevice(chartKey) is not null)
+            return;
+
+        var rules = LoadChartRules(server, device);
+        var chartDevice = CreateChartDevice(server, device, rules);
+        AppendChartHistory(server, chartDevice, device.DeviceId, rules);
+        AvailableDevices.Add(chartDevice);
+
+        if (ChartSelectedDevice is null)
+            ChartSelectedDevice = AvailableDevices[0];
+    }
+
+    private static string BuildChartKey(MqttServerInfo server, string deviceId)
+        => $"mqtt:{server.Id}:{deviceId}";
+
+    /// <summary>
+    /// 把回放文件解析出的归组写入回放设备的图表数据源。
+    /// 替换模式先刷新数据源清掉旧曲线，再追加新归组；追加模式直接累加。
+    /// </summary>
+    public void ApplyReplayGroups(MqttServerInfo server, MqttDeviceInfo device,
+                                  IReadOnlyList<ReportGroup> groups, bool replace)
+    {
+        if (!ReferenceEquals(server, _owner.SelectedServer))
+            return;
+
+        string key = BuildChartKey(server, device.DeviceId);
+        if (replace || FindChartDevice(key) is null)
+            Refresh(preserveSendTopic: true, preferredChartKey: key);
+
+        var chartDevice = FindChartDevice(key);
+        if (chartDevice is null)
+            return;
+
+        foreach (var group in groups)
+            chartDevice.LogGroups.Add(group);
+
+        if (!ReferenceEquals(ChartSelectedDevice, chartDevice))
+            ChartSelectedDevice = chartDevice;
+    }
+
+    private MqttChartDevice? FindChartDevice(string chartKey)
+        => AvailableDevices.FirstOrDefault(d =>
+            string.Equals(d.ChartKey, chartKey, StringComparison.OrdinalIgnoreCase));
+
+    private List<MqttChartRule> LoadChartRules(MqttServerInfo server, MqttDeviceInfo device)
+    {
+        var rules = MqttRuleStore.Load(server, device).Charts
+            ?.Where(r => r.Fields is { Count: > 0 })
+            .ToList() ?? new List<MqttChartRule>();
+        if (rules.Count > 0)
+            _chartRulesByDevice[BuildChartKey(server, device.DeviceId)] = rules;
+        return rules;
+    }
+
+    private static MqttChartDevice CreateChartDevice(
+        MqttServerInfo server, MqttDeviceInfo device, List<MqttChartRule> rules) => new()
+    {
+        ChartKey = BuildChartKey(server, device.DeviceId),
+        ServerId = server.Id,
+        DeviceId = device.DeviceId,
+        DisplayName = device.DeviceId,
+        RuleText = rules.Count > 0 ? MqttPayloadParser.BuildRuleText(rules) : string.Empty
+    };
+
+    private void AppendChartHistory(MqttServerInfo server, MqttChartDevice chartDevice,
+                                    string deviceId, List<MqttChartRule> rules)
+    {
+        foreach (var entry in server.Messages
+                     .Where(m => !m.IsTx &&
+                                 string.Equals(m.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(m => m.Time))
+        {
+            var group = BuildChartGroup(server, entry, rules);
+            if (group is not null)
+                chartDevice.LogGroups.Add(group);
+        }
     }
 
     /// <summary>
@@ -497,16 +562,24 @@ public sealed class MqttWorkspaceViewModel : ViewModelBase
 
         if (!entry.IsTx)
         {
-            string chartKey = $"mqtt:{server.Id}:{entry.DeviceId}";
-            var chartDevice = AvailableDevices.FirstOrDefault(d =>
-                string.Equals(d.ChartKey, chartKey, StringComparison.OrdinalIgnoreCase));
+            string chartKey = BuildChartKey(server, entry.DeviceId);
+            var chartDevice = FindChartDevice(chartKey);
 
-            if (chartDevice is null &&
-                !string.IsNullOrWhiteSpace(entry.DeviceId) &&
-                server.Devices.Any(d => string.Equals(d.DeviceId, entry.DeviceId, StringComparison.OrdinalIgnoreCase)))
+            if (chartDevice is null && !string.IsNullOrWhiteSpace(entry.DeviceId))
             {
-                Refresh(preserveSendTopic: true);
-                return;
+                var knownDevice = server.Devices.FirstOrDefault(d =>
+                    string.Equals(d.DeviceId, entry.DeviceId, StringComparison.OrdinalIgnoreCase));
+                if (knownDevice is not null)
+                {
+                    // 兜底：新设备未在消息入口登记时补建；server.Messages 已含本条，不重复追加图表组
+                    AddChartDevice(server, knownDevice);
+                    if (MatchesScope(entry))
+                    {
+                        InsertLogEntry(entry);
+                        RaisePropertyChanged(nameof(StatusText));
+                    }
+                    return;
+                }
             }
 
             if (!MatchesScope(entry))

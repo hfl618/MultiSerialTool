@@ -1,4 +1,7 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using MultiSerialTool.Models.Localization;
 
 namespace MultiSerialTool.Protocols.Mqtt
 {
@@ -27,6 +30,45 @@ namespace MultiSerialTool.Protocols.Mqtt
             {
                 vm.DeviceSearchOpen = false;
                 e.Handled = true;
+            }
+        }
+
+        private void AddDevice_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is not MqttViewModel vm)
+                return;
+
+            var menu = new ContextMenu
+            {
+                PlacementTarget = (UIElement)sender,
+                Placement = PlacementMode.Bottom
+            };
+
+            var manual = new MenuItem { Header = Loc.T("新增指定设备") };
+            manual.Click += (_, _) => vm.AddManualDevice();
+            var replay = new MenuItem { Header = Loc.T("新增回放设备") };
+            replay.Click += (_, _) => vm.AddReplayDevice();
+
+            menu.Items.Add(manual);
+            menu.Items.Add(replay);
+            menu.IsOpen = true;
+        }
+
+        private void DeleteDevice_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is MqttViewModel vm &&
+                (sender as FrameworkElement)?.DataContext is MqttDeviceInfo device)
+            {
+                vm.DeleteDevice(device);
+            }
+        }
+
+        private void ImportReplay_Click(object sender, RoutedEventArgs e)
+        {
+            if (DataContext is MqttViewModel vm &&
+                (sender as FrameworkElement)?.DataContext is MqttDeviceInfo device)
+            {
+                vm.OpenReplayWindow(device);
             }
         }
     }

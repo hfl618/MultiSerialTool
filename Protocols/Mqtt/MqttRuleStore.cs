@@ -7,8 +7,11 @@ namespace MultiSerialTool.Protocols.Mqtt;
 public static class MqttRuleStore
 {
     public static string MakeDeviceKey(MqttServerInfo server, MqttDeviceInfo device)
+        => MakeDeviceKey(server.Id, device.DeviceId);
+
+    public static string MakeDeviceKey(string serverId, string deviceId)
     {
-        string raw = $"mqtt_{server.Id}_{device.DeviceId}";
+        string raw = $"mqtt_{serverId}_{deviceId}";
         foreach (char invalid in Path.GetInvalidFileNameChars())
             raw = raw.Replace(invalid, '_');
         return raw;

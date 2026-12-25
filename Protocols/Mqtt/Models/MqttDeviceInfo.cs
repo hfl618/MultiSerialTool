@@ -28,8 +28,23 @@ public sealed class MqttDeviceInfo : ViewModelBase
     /// <summary>绑定的自定义解析规则名，空表示不解析</summary>
     public string RuleName { get; set; } = string.Empty;
 
-    /// <summary>来源：auto=自动发现，import=自定义导入</summary>
-    public string Source { get; init; } = "auto";
+    /// <summary>来源：auto=自动发现，manual=用户指定，replay=回放设备；旧值 import 按指定处理</summary>
+    public string Source { get; init; } = SourceAuto;
+
+    public const string SourceAuto = "auto";
+    public const string SourceManual = "manual";
+    public const string SourceReplay = "replay";
+
+    /// <summary>是否为回放设备：只消费导入文件，不参与实时消息匹配</summary>
+    public bool IsReplay => string.Equals(Source, SourceReplay, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>是否为用户指定设备（含旧版 import 来源）</summary>
+    public bool IsManual => string.Equals(Source, SourceManual, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(Source, "import", StringComparison.OrdinalIgnoreCase);
+
+    private string? _ruleKey;
+    /// <summary>文件规则存储键：按服务器 + 设备 ID 计算一次后缓存，避免每条消息重复清洗文件名</summary>
+    public string RuleKey => _ruleKey ??= MqttRuleStore.MakeDeviceKey(ServerId, DeviceId);
 
     private DeviceState _state = DeviceState.Disconnected;
     /// <summary>设备状态：Connected=在线，Disconnected=离线，Error=异常</summary>
@@ -89,7 +104,10 @@ public sealed class MqttDeviceInfo : ViewModelBase
         _ => Loc.T("离线")
     };
 
-    public string SourceText => Source == "import" ? Loc.T("导入") : Loc.T("自动");
+    public string SourceText => IsReplay ? Loc.T("回放") : IsManual ? Loc.T("指定") : Loc.T("自动");
+
+    /// <summary>设备列表小标记：指定 / 回放；自动发现为空</summary>
+    public string SourceTag => IsReplay ? Loc.T("回放") : IsManual ? Loc.T("指定") : string.Empty;
 
     public string RuleDisplay => string.IsNullOrWhiteSpace(RuleName) ? Loc.T("无规则") : RuleName;
 

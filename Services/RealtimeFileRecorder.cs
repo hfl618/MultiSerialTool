@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
-using System.Text.Json;
 using MultiSerialTool.Protocols.Serial;
 using MultiSerialTool.Services.Storage;
 
@@ -10,9 +9,9 @@ namespace MultiSerialTool.Services;
 /// <summary>
 /// 串口数据实时落盘记录器（单例）。每台设备维护独立的追加流，
 /// 支持 CSV / TXT / HEX / JSON Lines 四种结构。
-/// 写入调用只入队后立即返回，由单独后台线程按顺序落盘，
+/// 写入调用只入队后立即返回，由单独后台线程合并写入并约每 150ms 刷新一次到系统缓存，
 /// 避免磁盘 IO 阻塞 UI 线程与串口接收；规则变更与关闭请求同样按队列顺序处理。
-/// 同一设备同一天始终追加同一个文件，跨天才切新文件。
+/// 应用运行期间同一设备始终追加同一个文件，不按自然日切分。
 /// </summary>
 public sealed class RealtimeFileRecorder
 {
@@ -24,6 +23,15 @@ public sealed class RealtimeFileRecorder
 
     private readonly BlockingCollection<Command> _queue = new(new ConcurrentQueue<Command>());
     private readonly Thread _worker;
+
+    /// <summary>批量刷新到系统的最大间隔：越大吞吐越高，进程崩溃时最多丢失该窗口内的数据</summary>
+    private const int FlushIntervalMs = 150;
+
+    /// <summary>队列积压告警阈值与最小告警间隔</summary>
+    private const int QueueWarnThreshold = 10_000;
+    private const int QueueWarnIntervalMs = 10_000;
+
+    private long _lastQueueWarnTick;
 
     private RealtimeFileRecorder()
     {
@@ -79,30 +87,25 @@ public sealed class RealtimeFileRecorder
 
     private void ProcessLoop()
     {
-        foreach (var command in _queue.GetConsumingEnumerable())
+        long lastFlush = Environment.TickCount64;
+        while (true)
         {
             try
             {
-                switch (command)
+                if (_queue.TryTake(out var command, FlushIntervalMs))
                 {
-                    case WriteCommand w:
-                        HandleWrite(w);
-                        break;
+                    while (true)
+                    {
+                        HandleCommand(command);
+                        MaybeFlush(ref lastFlush);
 
-                    case RuleChangedCommand r:
-                        HandleRuleChanged(r.Key);
-                        break;
-
-                    case CloseAllCommand c:
-                        try
-                        {
-                            CloseAllStates();
-                        }
-                        finally
-                        {
-                            c.Done.Set();
-                        }
-                        break;
+                        if (!_queue.TryTake(out command))
+                            break;
+                    }
+                }
+                else
+                {
+                    MaybeFlush(ref lastFlush);
                 }
             }
             catch (Exception ex)
@@ -110,6 +113,73 @@ public sealed class RealtimeFileRecorder
                 LogService.Current.Error("Export", $"实时写入线程异常：{ex.Message}");
             }
         }
+    }
+
+    private void HandleCommand(Command command)
+    {
+        switch (command)
+        {
+            case WriteCommand w:
+                HandleWrite(w);
+                break;
+
+            case RuleChangedCommand r:
+                HandleRuleChanged(r.Key);
+                break;
+
+            case CloseAllCommand c:
+                try
+                {
+                    CloseAllStates();
+                }
+                finally
+                {
+                    c.Done.Set();
+                }
+                break;
+        }
+    }
+
+    /// <summary>到期后把有写入的流统一刷新到系统缓存，并结算导出历史与积压告警</summary>
+    private void MaybeFlush(ref long lastFlush)
+    {
+        long now = Environment.TickCount64;
+        if (now - lastFlush < FlushIntervalMs)
+            return;
+
+        lastFlush = now;
+        FlushDirtyStates();
+        ExportHistoryStore.FlushPending();
+        WarnIfBacklogged(now);
+    }
+
+    private void FlushDirtyStates()
+    {
+        foreach (var state in _states.Values)
+        {
+            if (!state.Dirty)
+                continue;
+
+            try
+            {
+                state.FlushIfDirty();
+            }
+            catch (Exception ex)
+            {
+                LogService.Current.Error("Export", $"实时导出刷新失败：{ex.Message}");
+                state.Close();
+            }
+        }
+    }
+
+    private void WarnIfBacklogged(long now)
+    {
+        int pending = _queue.Count;
+        if (pending < QueueWarnThreshold || now - _lastQueueWarnTick < QueueWarnIntervalMs)
+            return;
+
+        _lastQueueWarnTick = now;
+        LogService.Current.Warn("Export", $"实时导出队列积压 {pending} 条，写入速度可能跟不上消息产生速度");
     }
 
     /// <summary>按设备规则惰性打开/切换文件并追加一行（仅后台写入线程调用）</summary>
@@ -131,11 +201,21 @@ public sealed class RealtimeFileRecorder
                               .Replace('-', ' ');
             string effectiveText = cmd.Text;
 
-            string path = BuildPath(rule, cmd.PortName, cmd.DeviceToken, cmd.Model, state.StampFor(cmd.Time));
-            if (state.Writer is null || !string.Equals(state.Path, path, StringComparison.OrdinalIgnoreCase))
+            // 打开后路径固定；仅当设备标识变化时才重新展开模板，避免每条消息重复清洗文件名
+            string path;
+            if (state.MatchesPathSource(cmd.PortName, cmd.DeviceToken, cmd.Model))
             {
-                state.Close();
-                Open(path, rule.Format, state);
+                path = state.Path!;
+            }
+            else
+            {
+                path = BuildPath(rule, cmd.PortName, cmd.DeviceToken, cmd.Model, state.StampFor(cmd.Time));
+                if (state.Writer is null || !string.Equals(state.Path, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    state.Close();
+                    Open(path, rule.Format, state);
+                }
+                state.SetPathSource(cmd.PortName, cmd.DeviceToken, cmd.Model);
             }
 
             string dir = cmd.IsTx ? "TX" : "RX";
@@ -178,21 +258,20 @@ public sealed class RealtimeFileRecorder
             Directory.CreateDirectory(directory);
 
         bool exists = File.Exists(path);
-        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+        var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 16 * 1024);
+        bool newFile = !exists || stream.Length == 0;
 
-        if (format == FileExportFormats.Csv)
-        {
-            // UTF-8 BOM 仅在新建空文件时写入，保证 Excel 识别中文
-            if (!exists || stream.Length == 0)
-                stream.Write(Encoding.UTF8.Preamble);
-        }
+        // UTF-8 BOM 仅在新建空文件时写入，保证 Excel 识别中文
+        if (format == FileExportFormats.Csv && newFile)
+            stream.Write(Encoding.UTF8.Preamble);
 
-        // AutoFlush 保证每行写入后立即交给系统缓存，进程崩溃时已写行仍在文件中
-        state.Writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+        // 关闭逐行自动刷新，由后台线程按 FlushIntervalMs 批量刷新，显著减少系统调用
+        state.Writer = new StreamWriter(stream, new UTF8Encoding(false), 8 * 1024) { AutoFlush = false };
         state.Path = path;
+        state.Dirty = true;
 
-        if (format == FileExportFormats.Csv && (!exists || stream.Length == 0))
-            state.Writer.WriteLine(string.Join(",", new[] { "时间", "方向", "HEX", "ASCII" }));
+        if (format == FileExportFormats.Csv && newFile)
+            state.Writer.WriteLine("时间,方向,HEX,ASCII");
     }
 
     /// <summary>按格式追加一行</summary>
@@ -218,15 +297,59 @@ public sealed class RealtimeFileRecorder
                 break;
 
             case FileExportFormats.Json:
-                w.WriteLine(JsonSerializer.Serialize(new
-                {
-                    time = stamp,
-                    dir,
-                    hex,
-                    ascii = text
-                }));
+                w.Write("{\"time\":\"");
+                w.Write(stamp);
+                w.Write("\",\"dir\":\"");
+                w.Write(dir);
+                w.Write("\",\"hex\":\"");
+                w.Write(EscapeJson(hex));
+                w.Write("\",\"ascii\":\"");
+                w.Write(EscapeJson(text));
+                w.WriteLine("\"}");
                 break;
         }
+
+        state.Dirty = true;
+    }
+
+    /// <summary>JSON 字符串转义：无特殊字符时零分配返回原串</summary>
+    private static string EscapeJson(string value)
+    {
+        bool needsEscape = false;
+        foreach (char c in value)
+        {
+            if (c is '"' or '\\' || c < 0x20)
+            {
+                needsEscape = true;
+                break;
+            }
+        }
+
+        if (!needsEscape)
+            return value;
+
+        var sb = new StringBuilder(value.Length + 8);
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                case '\b': sb.Append("\\b"); break;
+                case '\f': sb.Append("\\f"); break;
+                default:
+                    if (c < 0x20)
+                        sb.Append("\\u").Append(((int)c).ToString("x4"));
+                    else
+                        sb.Append(c);
+                    break;
+            }
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>计算完整文件路径（应用占位符并清洗文件名）</summary>
@@ -278,13 +401,25 @@ public sealed class RealtimeFileRecorder
         using var done = new ManualResetEventSlim(false);
         Enqueue(new CloseAllCommand(done));
         if (!done.Wait(TimeSpan.FromSeconds(10)))
-            LogService.Current.Warn("Export", "关闭实时导出文件超时，队列中可能仍有未落盘数据");
+            LogService.Current.Warn("Export", $"关闭实时导出文件超时，队列中还有 {_queue.Count} 条待处理");
     }
 
     private void CloseAllStates()
     {
         foreach (var state in _states.Values)
-            state.Close();
+        {
+            try
+            {
+                state.Close();
+            }
+            catch (Exception ex)
+            {
+                LogService.Current.Error("Export", $"关闭实时导出文件失败：{ex.Message}");
+            }
+        }
+
+        // 全部流关闭后统一落盘一次导出历史，避免每关闭一个文件都整份重写历史文件
+        ExportHistoryStore.FlushPending(force: true);
     }
 
     /// <summary>写入队列命令</summary>
@@ -319,33 +454,69 @@ public sealed class RealtimeFileRecorder
         /// <summary>本次写入的数据行数</summary>
         public long LineCount { get; set; }
 
-        /// <summary>本次记录的起始时间，用于展开文件名占位符；跨天时重置</summary>
+        /// <summary>缓冲区有尚未刷新到系统的数据</summary>
+        public bool Dirty { get; set; }
+
+        /// <summary>本次记录的起始时间，用于展开文件名占位符；应用运行期间固定不变</summary>
         private DateTime? _stamp;
 
-        /// <summary>取文件名时间戳：同一天固定为首次写入的时刻，跨天才更新</summary>
+        private string? _sourcePortName;
+        private string? _sourceDeviceToken;
+        private string? _sourceModel;
+
+        /// <summary>取文件名时间戳：固定为首次写入的时刻，跨夜也不切分文件</summary>
         public DateTime StampFor(DateTime time)
         {
-            if (_stamp is null || _stamp.Value.Date != time.Date)
-                _stamp = time;
+            _stamp ??= time;
             return _stamp.Value;
+        }
+
+        public bool MatchesPathSource(string portName, string deviceToken, string model)
+            => Writer is not null
+               && string.Equals(_sourcePortName, portName, StringComparison.Ordinal)
+               && string.Equals(_sourceDeviceToken, deviceToken, StringComparison.Ordinal)
+               && string.Equals(_sourceModel, model, StringComparison.Ordinal);
+
+        public void SetPathSource(string portName, string deviceToken, string model)
+        {
+            _sourcePortName = portName;
+            _sourceDeviceToken = deviceToken;
+            _sourceModel = model;
+        }
+
+        public void FlushIfDirty()
+        {
+            if (!Dirty || Writer is null)
+                return;
+
+            Writer.Flush();
+            Dirty = false;
         }
 
         /// <summary>关闭流、结算导出历史并重置路径</summary>
         public void Close()
         {
-            if (Writer is not null)
+            var writer = Writer;
+            if (writer is not null)
             {
                 long bytes = 0;
                 try
                 {
-                    bytes = Writer.BaseStream.Length - StartOffset;
+                    bytes = writer.BaseStream.Length - StartOffset;
                 }
                 catch (Exception)
                 {
                     // 流已失效时按 0 计，不影响关闭流程
                 }
 
-                Writer.Dispose();
+                try
+                {
+                    writer.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    LogService.Current.Error("Export", $"关闭实时导出文件失败：{ex.Message}");
+                }
 
                 if (Record is not null)
                     ExportHistoryStore.Complete(Record, LineCount, bytes);
@@ -356,6 +527,10 @@ public sealed class RealtimeFileRecorder
             Record = null;
             StartOffset = 0;
             LineCount = 0;
+            Dirty = false;
+            _sourcePortName = null;
+            _sourceDeviceToken = null;
+            _sourceModel = null;
         }
     }
 }

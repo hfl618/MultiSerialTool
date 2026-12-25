@@ -744,22 +744,41 @@ public class MqttViewModel : ProtocolViewModelBase
         if (server.TryParseTopic(message.Topic, out string model, out string parsedDeviceId, out _))
         {
             deviceId = parsedDeviceId;
+            // 回放设备只消费导入文件，不参与实时匹配；指定设备与自动发现按设备 ID 归并为同一台
             var device = server.Devices.FirstOrDefault(d =>
+                !d.IsReplay &&
                 string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
             if (device is null)
             {
+                // 与回放设备 ID 撞名时给自动发现设备加后缀，避免出现重复设备
+                string uniqueId = deviceId;
+                int suffix = 1;
+                while (server.Devices.Any(d =>
+                           string.Equals(d.DeviceId, uniqueId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    uniqueId = $"{deviceId}_{suffix++}";
+                }
+                deviceId = uniqueId;
+
                 device = new MqttDeviceInfo
                 {
                     DeviceId = deviceId,
                     ServerId = server.Id,
                     Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model,
-                    Source = "auto"
+                    Source = MqttDeviceInfo.SourceAuto
                 };
                 device.UplinkTopic = server.BuildTopic(device, "uplink");
                 device.DownlinkTopic = server.BuildTopic(device, "downlink");
                 server.Devices.Add(device);
                 if (ReferenceEquals(server, SelectedServer))
+                {
                     Devices.Add(device);
+                    WorkspaceVm.AddChartDevice(server, device);
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(device.Model))
+            {
+                device.Model = string.IsNullOrWhiteSpace(model) ? server.DefaultModel : model;
             }
 
             device.State = DeviceState.Connected;
@@ -872,8 +891,11 @@ public class MqttViewModel : ProtocolViewModelBase
     /// <summary>按设备文件规则把一条 MQTT 收发消息实时落盘（未启用时写入器内部直接返回）</summary>
     public static void RecordRealtime(MqttServerInfo server, MqttDeviceInfo device, MqttLogEntry entry)
     {
+        string key = string.Equals(device.ServerId, server.Id, StringComparison.Ordinal)
+            ? device.RuleKey
+            : MqttRuleStore.MakeDeviceKey(server, device);
         RealtimeFileRecorder.Current.Write(
-            MqttRuleStore.MakeDeviceKey(server, device),
+            key,
             device.DeviceId, device.DeviceId, device.Model,
             entry.IsTx, entry.Time, entry.HexText ?? string.Empty, entry.Payload);
     }
@@ -974,6 +996,160 @@ public class MqttViewModel : ProtocolViewModelBase
 
         if (_connections.TryGetValue(server.Id, out var connection) && connection.IsConnected)
             _ = UnsubscribeTopicAsync(connection, topic.Topic);
+    }
+
+    /// <summary>新增指定设备：预先登记设备 ID/型号，收到该设备消息后自动置为在线</summary>
+    public void AddManualDevice() => AddDevice(replay: false);
+
+    /// <summary>新增回放设备：只消费导入的记录文件，不参与实时消息匹配</summary>
+    public void AddReplayDevice() => AddDevice(replay: true);
+
+    private void AddDevice(bool replay)
+    {
+        var server = SelectedServer;
+        if (server is null)
+        {
+            MessageBox.Show(Loc.T("请先选择服务器"), Loc.T("新增设备"),
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var window = new MqttDeviceEditorWindow(server, replay);
+        if (Application.Current?.MainWindow is { } owner)
+            window.Owner = owner;
+        if (window.ShowDialog() != true)
+            return;
+
+        var device = new MqttDeviceInfo
+        {
+            DeviceId = window.ResultDeviceId,
+            Name = window.ResultName,
+            ServerId = server.Id,
+            Model = window.ResultModel,
+            Source = replay ? MqttDeviceInfo.SourceReplay : MqttDeviceInfo.SourceManual
+        };
+
+        var ruleSource = window.ResultRuleSource;
+        if (ruleSource is not null)
+        {
+            if (string.IsNullOrWhiteSpace(device.Model))
+                device.Model = ruleSource.Model;
+            if (replay)
+            {
+                // 回放设备沿用来源设备的上下行主题，完整主题规则也能匹配
+                device.UplinkTopic = ruleSource.UplinkTopic;
+                device.DownlinkTopic = ruleSource.DownlinkTopic;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(device.Model))
+            device.Model = server.DefaultModel;
+        if (string.IsNullOrWhiteSpace(device.UplinkTopic))
+            device.UplinkTopic = server.BuildTopic(device, "uplink");
+        if (string.IsNullOrWhiteSpace(device.DownlinkTopic))
+            device.DownlinkTopic = server.BuildTopic(device, "downlink");
+
+        server.Devices.Add(device);
+        if (ReferenceEquals(server, SelectedServer))
+        {
+            Devices.Add(device);
+            if (ruleSource is not null)
+                CopyChartRules(server, ruleSource, device);
+            SaveServers();
+            SelectedDevice = device;
+        }
+    }
+
+    private static void CopyChartRules(MqttServerInfo server, MqttDeviceInfo source, MqttDeviceInfo target)
+    {
+        var sourceFile = MqttRuleStore.Load(server, source);
+        if (sourceFile.Charts is not { Count: > 0 })
+            return;
+
+        var targetFile = MqttRuleStore.Load(server, target);
+        targetFile.Name = string.IsNullOrWhiteSpace(target.Name) ? target.DeviceId : target.Name;
+        targetFile.Model = target.Model;
+        targetFile.Charts = sourceFile.Charts.Select(MqttRuleStore.Clone).ToList();
+        MqttRuleStore.Save(server, target, targetFile);
+    }
+
+    /// <summary>删除设备：指定/自动/回放均可删除，保留规则文件避免误删解析规则</summary>
+    public void DeleteDevice(MqttDeviceInfo device)
+    {
+        var server = SelectedServer;
+        if (server is null || !server.Devices.Contains(device))
+            return;
+
+        if (MessageBox.Show(
+                Loc.T("确定删除设备“{0}”？仅删除设备条目，不删除规则文件。", device.DeviceId),
+                Loc.T("删除设备"), MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return;
+
+        bool wasSelected = ReferenceEquals(SelectedDevice, device);
+        server.Devices.Remove(device);
+        Devices.Remove(device);
+
+        if (wasSelected)
+            SelectedDevice = null;
+        else
+            WorkspaceVm.Refresh(preserveSendTopic: true);
+
+        SaveServers();
+    }
+
+    /// <summary>打开回放导入窗口（仅回放设备）</summary>
+    public void OpenReplayWindow(MqttDeviceInfo device)
+    {
+        var server = SelectedServer;
+        if (server is null || !device.IsReplay)
+            return;
+
+        var window = new MqttReplayWindow(this, server, device);
+        if (Application.Current?.MainWindow is { } owner)
+            window.Owner = owner;
+        window.ShowDialog();
+    }
+
+    /// <summary>
+    /// 读取回放文件并按回放设备的图表规则生成数据，写入其图表数据源。
+    /// 文件解析在后台线程完成，UI 线程只负责把结果挂到设备上。
+    /// </summary>
+    public async Task<(bool Ok, string Message)> ImportReplayAsync(
+        MqttDeviceInfo device, string path, bool replace,
+        IProgress<double>? progress, CancellationToken cancellationToken)
+    {
+        var server = SelectedServer;
+        if (server is null || !server.Devices.Contains(device))
+            return (false, Loc.T("设备已不存在"));
+        if (!device.IsReplay)
+            return (false, Loc.T("只能向回放设备导入记录文件"));
+
+        var ruleFile = MqttRuleStore.Load(server, device);
+        var rules = ruleFile.Charts?.Where(r => r.Fields is { Count: > 0 }).ToList()
+                    ?? new List<MqttChartRule>();
+        string fullTopic = string.IsNullOrWhiteSpace(device.UplinkTopic)
+            ? server.BuildTopic(device, "uplink")
+            : device.UplinkTopic;
+        string topicName = server.TryParseTopic(fullTopic, out _, out _, out string parsedTopicName)
+            ? parsedTopicName
+            : (fullTopic.Contains('/') ? fullTopic[(fullTopic.LastIndexOf('/') + 1)..] : fullTopic);
+
+        var result = await Task.Run(() =>
+            MqttReplayLoader.Load(path, rules, topicName, fullTopic, progress, cancellationToken),
+            cancellationToken);
+
+        if (!ReferenceEquals(SelectedServer, server))
+            return (false, Loc.T("当前服务器已切换，导入已取消"));
+
+        if (!ReferenceEquals(SelectedDevice, device))
+            SelectedDevice = device;
+        WorkspaceVm.ApplyReplayGroups(server, device, result.Groups, replace);
+
+        string message = Loc.T("共 {0} 行，接收 {1} 条，生成 {2} 组图表数据",
+            result.TotalLines, result.RxLines, result.Groups.Count);
+        if (result.Groups.Count == 0)
+            message += "；" + Loc.T("未解析到数据，请检查该设备的图表规则、主题与过滤条件");
+        return (true, message);
     }
 
     private void AddServer()

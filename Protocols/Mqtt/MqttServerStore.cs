@@ -28,6 +28,16 @@ public sealed class MqttServerRecord
     public string LastSendTopic { get; set; } = string.Empty;
     public List<MqttTopicRuleRecord> TopicRules { get; set; } = new();
     public List<MqttTopicRecord> Topics { get; set; } = new();
+
+    /// <summary>用户手动指定的设备；自动发现与回放设备不落盘</summary>
+    public List<MqttDeviceRecord> Devices { get; set; } = new();
+}
+
+public sealed class MqttDeviceRecord
+{
+    public string DeviceId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
 }
 
 public sealed class MqttTopicRuleRecord
@@ -105,6 +115,27 @@ public static class MqttServerStore
                 });
             }
 
+            foreach (var savedDevice in record.Devices ?? new List<MqttDeviceRecord>())
+            {
+                if (string.IsNullOrWhiteSpace(savedDevice.DeviceId))
+                    continue;
+                if (server.Devices.Any(d =>
+                        string.Equals(d.DeviceId, savedDevice.DeviceId, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                var device = new MqttDeviceInfo
+                {
+                    DeviceId = savedDevice.DeviceId,
+                    Name = savedDevice.Name ?? string.Empty,
+                    ServerId = server.Id,
+                    Model = savedDevice.Model ?? string.Empty,
+                    Source = MqttDeviceInfo.SourceManual
+                };
+                device.UplinkTopic = server.BuildTopic(device, "uplink");
+                device.DownlinkTopic = server.BuildTopic(device, "downlink");
+                server.Devices.Add(device);
+            }
+
             servers.Add(server);
         }
 
@@ -142,6 +173,16 @@ public static class MqttServerStore
                     QoS = topic.QoS,
                     Description = topic.Description,
                     IsDefaultRule = topic.IsDefaultRule
+                });
+            }
+
+            foreach (var device in server.Devices.Where(d => d.IsManual))
+            {
+                record.Devices.Add(new MqttDeviceRecord
+                {
+                    DeviceId = device.DeviceId,
+                    Name = device.Name,
+                    Model = device.Model
                 });
             }
 
