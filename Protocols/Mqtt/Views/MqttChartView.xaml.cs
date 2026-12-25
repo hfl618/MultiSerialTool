@@ -1362,6 +1362,7 @@ namespace MultiSerialTool.Protocols.Mqtt
             // 参数精度是秒，刻度标签仍按小时/天显示，避免出现 HH:mm:ss 的密集标签
             axisLabel.TextPattern = ScaleBox.SelectedIndex switch
             {
+                2 => "{A:HH:mm}",
                 3 => "{A:HH:mm}",
                 4 => "{A:MM-dd}",
                 _ => string.Empty
@@ -1378,39 +1379,38 @@ namespace MultiSerialTool.Protocols.Mqtt
         {
             return index switch
             {
-                1 => new ManualDateTimeScaleOptions
+                // 自动/秒/分钟：连续时间轴按真实时间戳定位点，不做任何分桶/截断。
+                // Manual 的 MeasureUnit 会把参数精度截断到该单位，同一分钟内的多个点
+                // 落到同一个 X，样条只能上下折返，画面上就是来回回折的回环；
+                // Manual + AggregateFunction.None 仍会按桶折叠，因此不能用于分钟/自动。
+                0 or 1 => new ContinuousDateTimeScaleOptions
                 {
-                    MeasureUnit = DateTimeMeasureUnit.Second,
                     GridAlignment = DateTimeGridAlignment.Second,
-                    AggregateFunction = AggregateFunction.None
+                    AutoGrid = true
                 },
-                2 => new ManualDateTimeScaleOptions
+                2 => new ContinuousDateTimeScaleOptions
                 {
-                    MeasureUnit = DateTimeMeasureUnit.Minute,
                     GridAlignment = DateTimeGridAlignment.Minute,
-                    AggregateFunction = AggregateFunction.None
+                    AutoGrid = true
                 },
-                // 小时/天：只固定网格与标签的对齐单位，MeasureUnit 保持秒，
-                // 否则数据点的时间会被截断到整点/整天，多个点叠在同一列
-                3 => new ManualDateTimeScaleOptions
+                // 小时/天：连续时间轴同样不截断参数，网格固定对齐到整点/整天；
+                // 显示点由 RebuildSeries 按“最接近整点/整天”的原始点裁剪
+                3 => new ContinuousDateTimeScaleOptions
                 {
-                    MeasureUnit = DateTimeMeasureUnit.Second,
                     GridAlignment = DateTimeGridAlignment.Hour,
                     GridSpacing = 1,
-                    AutoGrid = false,
-                    AggregateFunction = AggregateFunction.None
+                    AutoGrid = false
                 },
-                4 => new ManualDateTimeScaleOptions
+                4 => new ContinuousDateTimeScaleOptions
                 {
-                    MeasureUnit = DateTimeMeasureUnit.Second,
                     GridAlignment = DateTimeGridAlignment.Day,
                     GridSpacing = 1,
-                    AutoGrid = false,
-                    AggregateFunction = AggregateFunction.None
+                    AutoGrid = false
                 },
-                _ => new AutomaticDateTimeScaleOptions
+                _ => new ContinuousDateTimeScaleOptions
                 {
-                    AggregateFunction = AggregateFunction.None
+                    GridAlignment = DateTimeGridAlignment.Second,
+                    AutoGrid = true
                 }
             };
         }
